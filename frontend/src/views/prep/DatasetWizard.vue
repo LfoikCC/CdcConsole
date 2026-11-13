@@ -1,31 +1,45 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { ArrowLeft, ArrowRight, Database, FileSpreadsheet } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { AlertTriangle, ArrowLeft, ArrowRight, Database, FileSpreadsheet, RefreshCw } from 'lucide-vue-next'
 import { api, upload } from '../../api'
 import { CdcMessage } from '../../components/ui/feedback'
 import DatabaseBrand from '../../components/DatabaseBrand.vue'
 import ExcelUploader from '../../components/prep/ExcelUploader.vue'
+import SqlEditorDialog from '../../components/dev/SqlEditorDialog.vue'
 
 const router = useRouter()
+const route = useRoute()
 const step = ref(1)
 const source = ref('DB')      // DB | EXCEL
-const dbMode = ref('TABLE')   // TABLE | SQL：同一个「数据库」来源下的两种取数方式
-// type 仍要区分 TABLE/SQL 落库，但对用户来说只有一个「数据库」入口
-const type = computed(() => (source.value === 'EXCEL' ? 'EXCEL' : dbMode.value))
+/**
+ * 数据库来源只有一个入口：SQL 编辑器。
+ *
+ * <p>在编辑器里点表目录会写入 `SELECT * FROM 表名`，所以「选表」不再是单独的取数方式。
+ * 只查一张表的写法仍然按 TABLE 落库——物理表才能读到字段注释，「字段名称显示为字段注释」才有意义。
+ */
+const TABLE_SQL = /^\s*select\s+\*\s+from\s+([^\s;]+)\s*;?\s*$/i
 const saving = ref(false)
 const accounts = ref([])
-const tables = ref([])
-const loadingTables = ref(false)
+const sqlDialogOpen = ref(false)
+/** 从某个文件夹点「新建数据集」进来时，创建完还回到那个目录。 */
+const folderId = computed(() => {
+  const raw = route.query.folder
+  const id = Number(raw)
+  return raw != null && raw !== '' && !Number.isNaN(id) ? id : null
+})
+const folderName = ref('')
 
 const form = reactive({
-  accountId: null, databaseName: '', tableName: '', sqlText: '', name: '', description: ''
+  accountId: null, databaseName: '', sqlText: '', name: '', description: ''
 })
 const excel = reactive({
   file: null, fileName: '', token: '', progress: 0, parsing: false, inspecting: false,
   sheets: [], sheetIndex: 0, headerRow: 1, columns: [], sample: [], rowCount: 0,
   rangeMode: 'auto', startColumn: 0, endColumn: null, maxColumns: 0, dedupeKey: ''
 })
+/** 数据库来源的字段预览：只读类型、可改展示名。 */
+const db = reactive({ columns: [], sample: [], inspecting: false, error: '', commentNames: false })
 
 const TYPES = [
   { value: 'BIGINT', label: 'BIGINT' },
@@ -36,9 +50,26 @@ const TYPES = [
   { value: 'BOOLEAN', label: 'BOOLEAN' }
 ]
 const SOURCES = [
-  { value: 'DB', title: '数据库', desc: '选一张表或写一条 SELECT，两种方式随时切换', icon: Database },
+  { value: 'DB', title: '数据库', desc: '在 SQL 编辑器里选表或写查询，边写边预览字段', icon: Database },
   { value: 'EXCEL', title: '本地文件', desc: '上传 Excel 后物化到平台，可设置表头、列范围与字段类型', icon: FileSpreadsheet }
 ]
+
+/** SQL 编辑器里如果只是 `SELECT * FROM 一张表`，就按 TABLE 落库（能读到字段注释）。 */
+const pickedTable = computed(() => {
+  const matched = TABLE_SQL.exec(form.sqlText || '')
+  if (!matched) return null
+  const name = matched[1].replace(/[`"[\]]/g, '')
+  // 带库名前缀的交给 SQL 分支：TABLE 分支只认账户里的裸表名
+  return name.includes('.') ? null : name
+})
+const dbType = computed(() => (pickedTable.value ? 'TABLE' : 'SQL'))
+// 落库类型：数据库来源按上面的判据，本地文件固定 EXCEL
+const type = computed(() => (source.value === 'EXCEL' ? 'EXCEL' : dbType.value))
+const accountDbType = computed(() => {
+  const account = accounts.value.find(item => item.id === form.accountId)
+  return String(account?.accountType || account?.dbType || 'MYSQL').toUpperCase()
+})
+const sqlLines = computed(() => (form.sqlText || ' ').split('\n'))
 
 /** 列号用 A、B、C 表示，和表格软件里的叫法一致。 */
 const columnLabel = index => {
@@ -64,6 +95,11 @@ const columnChoices = computed(() => {
  */
 const FIELD_WIDTH = 150
 const gridWidth = computed(() => `${42 + Math.max(excel.columns.length, 1) * FIELD_WIDTH}px`)
+const dbGridWidth = computed(() => `${42 + Math.max(db.columns.length, 1) * FIELD_WIDTH}px`)
+/** 「字段名称显示为字段注释」的说明：SQL 模式没有注释来源，文案不一样 */
+const commentHint = computed(() => (dbType.value === 'SQL'
+  ? '当前查询读不到字段注释（只有直接查一张表时才有注释）'
+  : '勾选后字段名称自动同步成数据库中已设置的字段注释；没有注释或注释重复的字段保持原名，取消勾选会还原'))
 
 async function loadAccounts() {
   try {
@@ -78,25 +114,187 @@ async function accountChanged() {
   const account = accounts.value.find(item => item.id === form.accountId)
   // 数据库跟着账户走，这里只是把账户上的库名记下来，向导里不再单独选库
   form.databaseName = account?.databaseName || ''
-  form.tableName = ''
-  tables.value = []
+  dropDbPreview()
   if (!form.accountId) return
-  await loadTables()
+  scheduleDbInspect(0)
 }
 
-async function loadTables() {
-  if (!form.accountId) return
-  loadingTables.value = true
-  try {
-    const body = await api(`/accounts/${form.accountId}/tables`)
-    tables.value = (body || []).map(item => item.table || item.name).filter(Boolean)
-  } catch (e) {
-    tables.value = []
-    CdcMessage.warning(e.message)
-  } finally {
-    loadingTables.value = false
+/**
+ * SQL 编辑器左侧的表目录。
+ *
+ * <p>只回裸表名：账户本身已经绑定了库，写 `SELECT * FROM 表名` 就能跑，
+ * 也才能被识别成「只查一张表」而按 TABLE 落库（物理表才有字段注释）。
+ */
+async function loadAccountTables() {
+  if (!form.accountId) return []
+  const body = await api(`/accounts/${form.accountId}/tables`)
+  return (body || []).map(item => ({ table: item.table || item.name })).filter(item => item.table)
+}
+
+// ------------------------------------------------- 数据库来源的字段预览
+
+/** 配置没填齐就先不查：空账户/空 SQL 发过去只会换来一条报错。 */
+function dbReady() {
+  return source.value === 'DB' && !!form.accountId && !!form.sqlText.trim()
+}
+
+function dropDbPreview() {
+  db.columns = []
+  db.sample = []
+  db.inspecting = false
+  db.error = ''
+  dbNameBackup = null
+}
+
+/**
+ * 用数据库注释当字段名称。
+ *
+ * <p>注释为空、或两个字段注释一样（都写「备用字段」）时退回原始字段名，
+ * 否则建集时会被判重名；再撞名就补 _2、_3，保证提交的名字唯一。
+ */
+function applyCommentNames() {
+  const comments = db.columns.map(column => (column.comment || '').trim())
+  const counts = new Map()
+  comments.forEach(comment => { if (comment) counts.set(comment, (counts.get(comment) || 0) + 1) })
+  const used = new Set()
+  db.columns.forEach((column, index) => {
+    const comment = comments[index]
+    const base = comment && counts.get(comment) === 1 ? comment : column.originalName
+    let name = base
+    let suffix = 2
+    while (used.has(name)) name = `${base}_${suffix++}`
+    used.add(name)
+    column.name = name
+  })
+}
+
+/** 勾选/取消勾选：取消时还原成勾选前的名字，别把用户手改的那份弄丢。 */
+function syncCommentNames() {
+  if (db.commentNames) {
+    dbNameBackup = new Map(db.columns.map(column => [column.originalName, column.name]))
+    applyCommentNames()
+  } else {
+    db.columns.forEach(column => {
+      column.name = dbNameBackup?.get(column.originalName) || column.originalName
+    })
+    dbNameBackup = null
   }
 }
+
+let dbTimer = null
+let dbSeq = 0
+/** 勾选「字段名称显示为字段注释」之前的名字，取消勾选时还原 */
+let dbNameBackup = null
+
+/** SQL 是边写边预览的，用防抖攒一下，别每敲一个字就往数据库发一次查询。 */
+function scheduleDbInspect(delay = 500) {
+  clearTimeout(dbTimer)
+  dbTimer = setTimeout(loadDbInspect, delay)
+}
+
+/**
+ * 读字段 + 前几行样例。
+ *
+ * <p>已经改过的展示名按「原始字段名」带过来：微调 SQL 时不会把刚起好的名字冲掉。
+ */
+async function loadDbInspect() {
+  if (!dbReady()) {
+    dropDbPreview()
+    return
+  }
+  const seq = ++dbSeq
+  db.inspecting = true
+  try {
+    const body = await api('/datasets/db/inspect', {
+      method: 'POST',
+      body: JSON.stringify({
+        accountId: form.accountId,
+        databaseName: form.databaseName,
+        // 只查一张表时按 TABLE 查：这样后端能把物理表的字段注释带回来
+        type: dbType.value,
+        tableName: dbType.value === 'TABLE' ? pickedTable.value : null,
+        sqlText: dbType.value === 'SQL' ? form.sqlText : null
+      })
+    })
+    if (seq !== dbSeq) return
+    const typed = new Map(db.columns.map(column => [column.originalName, column.name]))
+    db.columns = (body.columns || []).map(column => ({
+      ...column,
+      name: typed.get(column.originalName) || column.name
+    }))
+    db.sample = body.sampleRows || []
+    db.error = ''
+    if (db.commentNames) applyCommentNames()
+  } catch (e) {
+    if (seq !== dbSeq) return
+    db.columns = []
+    db.sample = []
+    // 边写 SQL 边预览时错误会连着来，不弹 toast，改成表格位置的一行提示
+    db.error = e.message
+  } finally {
+    if (seq === dbSeq) db.inspecting = false
+  }
+}
+
+/** SQL 编辑器点「确定」后立刻查一次字段：手写时走防抖，确认时不必再等。 */
+function applySql(value) {
+  form.sqlText = value
+  // 等 sqlText 的 watch 先把 600ms 的防抖排上，再把它换成立即执行
+  nextTick(() => scheduleDbInspect(0))
+}
+
+watch(() => form.sqlText, () => scheduleDbInspect(600))
+// 从「只查一张表」改成复杂 SQL 后就没有注释来源了：取消勾选并还原名字，避免把用户改好的名字冲掉
+watch(dbType, value => {
+  if (value === 'SQL' && db.commentNames) {
+    db.commentNames = false
+    syncCommentNames()
+  }
+})
+// 从上一步退回来时，配置没变就直接用已有预览，不再查一次
+watch(step, value => { if (value === 2 && source.value === 'DB' && !db.columns.length) scheduleDbInspect(0) })
+onBeforeUnmount(() => clearTimeout(dbTimer))
+
+// ------------------------------------------------- 本地文件的类型预览
+
+/**
+ * 按所选类型解释样例值，转不过去就显示 null。
+ *
+ * <p>规则跟后端导入时一致：BIGINT 走 Long、DECIMAL/DOUBLE 走 BigDecimal、
+ * TIMESTAMP 认日期/日期时间，其余按文本。以前样例直接显示原字符串，
+ * 改了类型预览一动不动，看着像类型没生效。
+ */
+function previewValue(raw, type) {
+  const text = raw == null ? '' : String(raw).trim()
+  if (!text) return null
+  if (type === 'BIGINT') return /^[+-]?\d+$/.test(text) ? text : null
+  if (type === 'DECIMAL(38,10)' || type === 'DOUBLE') {
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) ? text : null
+  }
+  // 日期单元格显示成 2024/1/2 这类格式也要认，所以月日不强制两位
+  if (type === 'TIMESTAMP') {
+    const normalized = text.replace(/\//g, '-').replace('T', ' ')
+    return /^\d{4}-\d{1,2}-\d{1,2}( \d{1,2}:\d{1,2}(:\d{1,2}(\.\d{1,9})?)?)?$/.test(normalized)
+      ? text
+      : null
+  }
+  return text
+}
+
+const excelSample = computed(() => excel.sample.map(row => row.map(
+  (cell, index) => previewValue(cell, excel.columns[index]?.type)
+)))
+
+/** 非空但转不过去的值：这些格子导入时会报错，得先提示出来。 */
+const excelInvalid = computed(() => {
+  let count = 0
+  excel.sample.forEach((row, rowIndex) => {
+    row.forEach((cell, index) => {
+      if (String(cell ?? '').trim() !== '' && excelSample.value[rowIndex]?.[index] == null) count++
+    })
+  })
+  return count
+})
 
 async function onFile(file) {
   excel.file = file
@@ -185,18 +383,23 @@ function onRangeChange() {
 
 function canNext() {
   if (step.value === 1) return true
-  if (type.value === 'TABLE') return !!(form.accountId && form.tableName)
-  if (type.value === 'SQL') return !!(form.accountId && form.sqlText.trim())
+  if (source.value === 'DB') return !!(form.accountId && form.sqlText.trim())
   return !!(excel.token && excel.columns.length && excel.columns.every(column => column.name.trim()))
 }
 
 function next() {
   if (!canNext()) {
-    CdcMessage.warning(type.value === 'TABLE' ? '请选择账户和数据表' : type.value === 'SQL' ? '请填写账户和 SQL' : '请先上传文件并填写字段名称')
+    CdcMessage.warning(source.value === 'DB' ? '请选择账户并写好 SQL 查询' : '请先上传文件并填写字段名称')
     return
   }
-  if (type.value === 'EXCEL') {
-    const names = excel.columns.map(column => column.name.trim())
+  // 两类来源的字段都可以改展示名，重名/空名都要拦下来：卡片和筛选器是按名字引用列的
+  const columns = type.value === 'EXCEL' ? excel.columns : db.columns
+  if (columns.length) {
+    const names = columns.map(column => (column.name || '').trim())
+    if (names.some(name => !name)) {
+      CdcMessage.warning('字段名称不能为空')
+      return
+    }
     if (new Set(names).size !== names.length) {
       CdcMessage.warning('字段名称不能重复')
       return
@@ -221,6 +424,7 @@ async function save() {
           startColumn: excel.rangeMode === 'custom' ? excel.startColumn : null,
           endColumn: excel.rangeMode === 'custom' ? excel.endColumn : null,
           dedupeKey: excel.dedupeKey || null,
+          folderId: folderId.value,
           columns: excel.columns.map(column => ({
             name: column.name.trim(), type: column.type, originalName: column.originalName || column.name.trim()
           }))
@@ -232,13 +436,18 @@ async function save() {
         body: JSON.stringify({
           name: form.name, description: form.description, type: type.value,
           accountId: form.accountId, databaseName: form.databaseName,
-          tableName: type.value === 'TABLE' ? form.tableName : null,
-          sqlText: type.value === 'SQL' ? form.sqlText : null
+          tableName: type.value === 'TABLE' ? pickedTable.value : null,
+          sqlText: type.value === 'SQL' ? form.sqlText : null,
+          folderId: folderId.value,
+          // 展示名按原始字段名带过去；没预览过就留空，后端按数据源字段名建
+          columns: db.columns.map(column => ({
+            originalName: column.originalName, name: (column.name || '').trim()
+          }))
         })
       })
     }
     CdcMessage.success('数据集已创建')
-    router.push('/prep/datasets')
+    router.push(folderId.value ? `/prep/datasets?folder=${folderId.value}` : '/prep/datasets')
   } catch (e) {
     CdcMessage.error(e.message)
   } finally {
@@ -246,7 +455,20 @@ async function save() {
   }
 }
 
-onMounted(loadAccounts)
+async function loadFolderName() {
+  if (!folderId.value) return
+  try {
+    const list = await api('/datasets/folders')
+    folderName.value = (Array.isArray(list) ? list : []).find(item => item.id === folderId.value)?.name || ''
+  } catch {
+    folderName.value = ''
+  }
+}
+
+onMounted(async () => {
+  await loadAccounts()
+  await loadFolderName()
+})
 </script>
 
 <template>
@@ -278,25 +500,70 @@ onMounted(loadAccounts)
       <section v-else-if="step === 2" class="wizard-section">
         <h3>配置数据</h3>
         <template v-if="source === 'DB'">
-          <cdc-radio-group v-model="dbMode" style="margin-bottom:14px">
-            <cdc-radio-button value="TABLE">选择数据表</cdc-radio-button>
-            <cdc-radio-button value="SQL">自定义 SQL</cdc-radio-button>
-          </cdc-radio-group>
-          <cdc-form-item label="数据账户" required>
+          <cdc-form-item label="数据账户" required help="表目录与查询都在账户上配置的数据库里执行">
             <cdc-select v-model="form.accountId" filterable placeholder="选择可查询的账户" style="width:100%" @change="accountChanged">
               <cdc-option v-for="item in accounts" :key="item.id" :label="item.name" :value="item.id" :brand="item.accountType"><DatabaseBrand :type="item.accountType" :label="item.name"/></cdc-option>
             </cdc-select>
-            <div class="form-help">表清单来自账户上配置的数据库</div>
           </cdc-form-item>
-          <cdc-form-item v-if="dbMode === 'TABLE'" label="数据表" required>
-            <cdc-select v-model="form.tableName" filterable placeholder="选择数据表" style="width:100%" :loading="loadingTables">
-              <cdc-option v-for="name in tables" :key="name" :label="name" :value="name"/>
-            </cdc-select>
+          <cdc-form-item label="SQL 查询" required
+                         help="点开编辑器：左侧可以选函数和表，点表会自动写入查询；只支持单条 SELECT / WITH">
+            <div class="sql-pick" :class="{ 'is-empty': !form.sqlText.trim() }" @click="sqlDialogOpen = true">
+              <div class="sql-pick-gutter">
+                <span v-for="(line, index) in sqlLines" :key="index">{{ index + 1 }}</span>
+              </div>
+              <pre>{{ form.sqlText || '点击编写 SQL 查询' }}</pre>
+              <button type="button" class="sql-pick-edit" @click.stop="sqlDialogOpen = true">编辑</button>
+            </div>
           </cdc-form-item>
-          <cdc-form-item v-else label="查询 SQL" required>
-            <textarea v-model="form.sqlText" class="dataset-sql" rows="10"
-                      placeholder="SELECT id, amount, status FROM orders WHERE amount > 0"/>
-          </cdc-form-item>
+
+          <!-- 字段预览：可以改展示名，类型只读（来自数据库） -->
+          <div class="db-config">
+            <div class="config-line">
+              <span class="config-label">字段预览<cdc-help
+                text="字段名称只在平台内展示，不改数据库列名；字段类型以数据源为准，不能修改。"/></span>
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="db.inspecting"
+                      @click="scheduleDbInspect(0)">
+                <RefreshCw :size="13" :class="{ spin: db.inspecting }"/>刷新
+              </button>
+              <span v-if="db.columns.length" class="config-summary">共 {{ db.columns.length }} 个字段</span>
+            </div>
+            <div v-if="db.columns.length" class="db-option">
+              <cdc-checkbox v-model="db.commentNames" :disabled="dbType === 'SQL'" @change="syncCommentNames">
+                字段名称显示为字段注释
+              </cdc-checkbox>
+              <cdc-help :text="commentHint"/>
+            </div>
+            <div v-if="db.inspecting && !db.columns.length" class="loading-line">正在读取字段…</div>
+            <p v-else-if="db.error" class="config-warn"><AlertTriangle :size="13"/>{{ db.error }}</p>
+            <div v-else-if="db.columns.length" class="field-grid-wrap">
+              <table class="field-grid" :style="{ width: dbGridWidth }">
+                <thead>
+                  <tr class="name-row">
+                    <th class="idx-cell"/>
+                    <th v-for="(column, index) in db.columns" :key="'dn' + index">
+                      <input v-model="column.name" class="field-name"
+                             :title="column.comment ? `原始字段：${column.originalName} · 注释：${column.comment}` : `原始字段：${column.originalName}`"
+                             :aria-label="`字段名称 ${column.originalName}`">
+                    </th>
+                  </tr>
+                  <tr class="type-row">
+                    <th class="idx-cell"/>
+                    <th v-for="(column, index) in db.columns" :key="'dt' + index">
+                      <span class="field-type-text" :title="column.dataType">{{ column.dataType }}</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, index) in db.sample" :key="'dr' + index">
+                    <td class="idx-cell">{{ index + 1 }}</td>
+                    <td v-for="(cell, cellIndex) in row" :key="cellIndex"
+                        class="mono preview-cell" :class="{ 'is-null': cell == null }" :title="cell == null ? '' : String(cell)">{{ cell == null ? 'NULL' : cell }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div v-if="!db.sample.length" class="empty-state"><p>该表暂时没有数据</p></div>
+            </div>
+          </div>
         </template>
 
         <template v-else>
@@ -361,21 +628,26 @@ onMounted(loadAccounts)
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="(row, index) in excel.sample" :key="'r' + index">
+                    <tr v-for="(row, index) in excelSample" :key="'r' + index">
                       <td class="idx-cell">{{ index + 1 }}</td>
-                      <td v-for="(cell, cellIndex) in row" :key="cellIndex" class="mono preview-cell">{{ cell }}</td>
+                      <td v-for="(cell, cellIndex) in row" :key="cellIndex"
+                          class="mono preview-cell" :class="{ 'is-null': cell == null }" :title="cell == null ? '' : String(cell)">{{ cell == null ? 'NULL' : cell }}</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
+              <div v-if="excelInvalid" class="config-warn">
+                <AlertTriangle :size="13"/>
+                有 {{ excelInvalid }} 个样例值无法转换为所选类型，创建数据集时会报错
+              </div>
+
               <div class="config-line dedupe-line">
-                <span class="config-label">去重主键</span>
+                <span class="config-label">去重主键<cdc-help text="追加数据时按该字段跳过已存在的行"/></span>
                 <cdc-select v-model="excel.dedupeKey" class="dedupe-pick" placeholder="请选择" aria-label="去重主键">
                   <cdc-option value="" label="不设置"/>
                   <cdc-option v-for="column in excel.columns" :key="column.name" :label="column.name" :value="column.name"/>
                 </cdc-select>
-                <span class="config-hint">追加数据时按该字段跳过已存在的行</span>
               </div>
             </div>
           </template>
@@ -388,9 +660,10 @@ onMounted(loadAccounts)
         <cdc-form-item label="描述"><cdc-input v-model="form.description" type="textarea" :rows="3" maxlength="1000"/></cdc-form-item>
         <dl class="detail-grid">
           <div><dt>来源类型</dt><dd>{{ SOURCES.find(item => item.value === type)?.title }}</dd></div>
-          <div v-if="type === 'TABLE'"><dt>数据表</dt><dd class="mono">{{ form.databaseName }}.{{ form.tableName }}</dd></div>
+          <div v-if="type === 'TABLE'"><dt>数据表</dt><dd class="mono">{{ form.databaseName }}.{{ pickedTable }}</dd></div>
           <div v-if="type === 'SQL'"><dt>查询</dt><dd class="mono">{{ form.sqlText.slice(0, 80) }}</dd></div>
           <div v-if="type === 'EXCEL'"><dt>文件</dt><dd>{{ excel.fileName }} · {{ excel.columns.length }} 个字段</dd></div>
+          <div v-if="folderId"><dt>存放位置</dt><dd>{{ folderName || '当前文件夹' }}</dd></div>
         </dl>
       </section>
     </div>
@@ -401,6 +674,11 @@ onMounted(loadAccounts)
       <cdc-button v-if="step < 3" type="primary" @click="next">下一步<ArrowRight :size="14"/></cdc-button>
       <cdc-button v-else type="primary" :loading="saving" @click="save">创建数据集</cdc-button>
     </div>
+
+    <!-- 与数据流节点共用同一个 SQL 编辑器：左侧函数、中间表目录、右边写查询 -->
+    <SqlEditorDialog v-model="sqlDialogOpen" :sql="form.sqlText" :db-type="accountDbType"
+                     :tables-loader="form.accountId ? loadAccountTables : null"
+                     @confirm="applySql"/>
   </div>
 </template>
 
@@ -418,23 +696,55 @@ onMounted(loadAccounts)
 }
 .source-card span { color: var(--muted-fg); font-size: 11.5px; line-height: 1.5; }
 .source-card.active { border-color: var(--primary); background: var(--brand-subtle); }
-.dataset-sql {
-  width: 100%; font: 12px var(--mono); padding: 10px; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--card); color: var(--fg); resize: vertical;
+/* SQL 预览框：点一下打开编辑器，样式与数据流节点里的 SQL 预览一致 */
+.sql-pick {
+  position: relative; display: flex; min-height: 132px; max-height: 260px; overflow: auto;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card); cursor: text;
 }
+.sql-pick:hover { border-color: var(--primary); }
+.sql-pick-gutter {
+  display: flex; flex-direction: column; flex: 0 0 34px; padding: 10px 6px;
+  text-align: right; color: var(--muted-fg); background: var(--muted);
+  font: 12px/1.7 var(--mono); user-select: none;
+}
+.sql-pick pre {
+  flex: 1; min-width: 0; margin: 0; padding: 10px 52px 10px 12px;
+  font: 12px/1.7 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--fg);
+}
+.sql-pick.is-empty pre { color: var(--muted-fg); }
+.sql-pick-edit {
+  position: absolute; top: 8px; right: 8px; padding: 3px 8px; border: 1px solid var(--border);
+  border-radius: 5px; background: var(--card); color: var(--muted-fg); font-size: 11px; cursor: pointer;
+}
+.sql-pick-edit:hover { color: var(--fg); background: var(--muted); }
 .file-config { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 .config-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 30px; }
-.config-label { flex: 0 0 auto; width: 72px; font-size: 12px; color: var(--muted-fg); }
+.config-label {
+  flex: 0 0 auto; width: 72px; display: inline-flex; align-items: center;
+  font-size: 12px; color: var(--muted-fg);
+}
 .config-summary { margin-left: auto; font-size: 11.5px; color: var(--muted-fg); }
 .header-row-pick, .range-pick { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .tiny-number { width: 64px; }
 .sheet-pick { width: 200px; }
 .range-select { width: 72px; }
 .dedupe-pick { width: 220px; }
-.config-hint { font-size: 11.5px; color: var(--muted-fg); }
+.db-config { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.config-warn {
+  display: flex; align-items: center; gap: 6px; margin: 0;
+  font-size: 11.5px; line-height: 1.5; color: var(--warning-text);
+}
+.db-option { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* 数据库字段类型只读：长得像下拉框里的值，但没有边框和箭头 */
+.field-type-text {
+  display: block; height: 32px; padding: 0 6px; font: 12px/31px var(--mono);
+  color: var(--muted-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .field-grid-wrap {
   border: 1px solid var(--border); border-radius: 8px; overflow: auto;
   max-height: 380px; background: var(--card);
+  /* 列少时让边框贴着表格，否则右边会空出一截看着像多了一列；列多时仍然横向滚动 */
+  width: fit-content; max-width: 100%;
 }
 .field-grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .field-grid th, .field-grid td {
@@ -471,6 +781,8 @@ onMounted(loadAccounts)
   padding: 0 8px; line-height: 31px; font-size: 12px; color: var(--muted-fg);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* 转不成所选类型的值：显示 NULL，颜色淡一档，别和真实文本混在一起 */
+.field-grid td.preview-cell.is-null { color: var(--muted-fg); opacity: .55; font-style: italic; }
 .field-grid tbody tr:hover td { background: var(--muted); }
 @media (max-width: 800px) { .source-cards { grid-template-columns: 1fr; } }
 </style>

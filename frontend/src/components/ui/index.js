@@ -1,6 +1,7 @@
 import { defineComponent, h, ref, watch, nextTick, Teleport, Fragment, provide, inject, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
 import { X, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-vue-next'
 import DatabaseBrand from '../DatabaseBrand.vue'
+import CdcHelp from './CdcHelp.vue'
 
 function nodes(children) {
   return (children || []).flatMap(node => node.type === Fragment ? nodes(node.children) : [node]).filter(node => typeof node.type !== 'symbol')
@@ -96,7 +97,21 @@ export const CdcSelect = defineComponent({
 })
 export const CdcForm = defineComponent({ setup: (_, { slots }) => () => h('div', { class: 'cdc-form' }, slots.default?.()) })
 let fieldSequence = 0
-export const CdcFormItem = defineComponent({ props: { label: String, required: Boolean }, setup(props, { slots }) { const id = `field-label-${++fieldSequence}`; return () => h('div', { class: 'form-field', role: 'group', 'aria-labelledby': props.label ? id : undefined }, [props.label && h('span', { id, class: 'field-label' }, [props.label, props.required && h('span', { class: 'req' }, ' *')]), slots.default?.()]) } })
+export const CdcFormItem = defineComponent({
+  props: { label: String, required: Boolean, help: String },
+  setup(props, { slots }) {
+    const id = `field-label-${++fieldSequence}`
+    return () => h('div', { class: 'form-field', role: 'group', 'aria-labelledby': props.label ? id : undefined }, [
+      props.label && h('span', { id, class: 'field-label' }, [
+        props.label,
+        props.required && h('span', { class: 'req' }, ' *'),
+        // 功能说明收进标签后面的问号，鼠标移到上面才展开
+        props.help && h(CdcHelp, { text: props.help })
+      ]),
+      slots.default?.()
+    ])
+  }
+})
 export const CdcCheckbox = defineComponent({ props: modelProps, emits: updateEvents, setup: (props, { slots, emit }) => () => h('label', { class: 'inline-check' }, [h('input', { type: 'checkbox', checked: !!props.modelValue, disabled: props.disabled, onChange: e => control(emit, e.target.checked) }), h('span', slots.default?.())]) })
 export const CdcSwitch = defineComponent({ props: { ...modelProps, activeText: String, inactiveText: String }, emits: updateEvents, setup: (props, { emit }) => () => h('label', { class: 'switch-control' }, [h('input', { type: 'checkbox', role: 'switch', checked: !!props.modelValue, disabled: props.disabled, onChange: e => control(emit, e.target.checked) }), h('span', props.modelValue ? props.activeText : props.inactiveText || props.activeText)]) })
 const radioKey = Symbol('radio')
@@ -188,7 +203,7 @@ export const CdcMenu = defineComponent({
   }
 })
 
-export const components = { CdcButton, CdcModal, CdcInput, CdcInputNumber, CdcOption, CdcSelect, CdcForm, CdcFormItem, CdcCheckbox, CdcSwitch, CdcRadioGroup, CdcRadioButton, CdcTag, CdcAlert, CdcEmpty, CdcDivider, CdcTable, CdcTableColumn, CdcPagination, CdcCollapse, CdcCollapseItem, CdcStep, CdcSteps, CdcTabPane, CdcTabs, CdcDatePicker, CdcMenu }
+export const components = { CdcButton, CdcModal, CdcInput, CdcInputNumber, CdcOption, CdcSelect, CdcForm, CdcFormItem, CdcCheckbox, CdcSwitch, CdcRadioGroup, CdcRadioButton, CdcTag, CdcAlert, CdcEmpty, CdcDivider, CdcTable, CdcTableColumn, CdcPagination, CdcCollapse, CdcCollapseItem, CdcStep, CdcSteps, CdcTabPane, CdcTabs, CdcDatePicker, CdcMenu, CdcHelp }
 export function installUi(app) {
   Object.entries(components).forEach(([name, component]) => app.component(name, component))
   app.directive('loading', { mounted: setLoading, updated: setLoading })

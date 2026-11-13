@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
+import { formatTime, triggerText } from '../../triggerMeta'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,11 +17,6 @@ const loading = ref(true)
 const error = ref(null)
 const canceling = ref(false)
 let timer = null
-
-/** 把 ISO 时间压成 `YYYY-MM-DD HH:mm:ss`：原始串带微秒与时区，在窄栏里会折行。 */
-function formatTime(value) {
-  return value ? String(value).replace('T', ' ').slice(0, 19) : '—'
-}
 
 const labels = { RUNNING: '运行中', SUCCEEDED: '成功', FAILED: '失败', CANCELED: '已取消', PENDING: '等待中' }
 const classes = { RUNNING: 'status-running', SUCCEEDED: 'status-running', FAILED: 'status-failed', CANCELED: 'status-paused', PENDING: 'status-starting' }
@@ -101,7 +97,7 @@ async function cancelRun() {
           <div><span>耗时</span><strong class="mono">{{ run.durationMs == null ? '—' : `${run.durationMs} ms` }}</strong></div>
           <div><span>成功节点</span><strong class="mono">{{ run.nodeSucceeded }} / {{ run.nodeTotal }}</strong></div>
           <div><span>处理行数</span><strong class="mono">{{ run.rowsWritten }}</strong></div>
-          <div><span>触发方式</span><strong>{{ run.triggerType }}</strong></div>
+          <div><span>触发方式</span><strong>{{ triggerText(run.triggerType) }}</strong></div>
         </div>
       </section>
     </div>

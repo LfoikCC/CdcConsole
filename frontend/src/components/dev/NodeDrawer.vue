@@ -1,9 +1,11 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { Info, Pencil } from 'lucide-vue-next'
+import { ChevronDown, Info, Pencil, Trash2 } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../ui/feedback'
 import SqlEditorDialog from './SqlEditorDialog.vue'
+import ComputedFieldDialog from '../bi/ComputedFieldDialog.vue'
+import { COMPUTED_FUNCTIONS } from '../bi/computedFunctions'
 import {
   AGG_FUNCTIONS, CAST_TYPES, COMPARATORS, OPERATOR_LABELS,
   iconOf, metaOf,
@@ -14,6 +16,9 @@ const props = defineProps({
   sources: { type: Array, default: () => [] },
   targets: { type: Array, default: () => [] },
   datasets: { type: Array, default: () => [] },
+  // 子任务用：可选的数据流列表 + 当前流 id（不能引用自己）
+  flows: { type: Array, default: () => [] },
+  currentFlowId: { type: Number, default: null },
   upstreamColumns: { type: Array, default: () => [] },
   secondUpstreamColumns: { type: Array, default: () => [] },
   // 两个上游的显示名（含表名），关联数据靠它标清左表 / 右表
@@ -43,6 +48,12 @@ const datasetOptions = computed(() => {
     return true
   })
 })
+// 子任务下拉：排除自己，避免直接配出「A 调 A」
+const flowOptions = computed(() => (props.flows || []).filter(item => item.id !== props.currentFlowId))
+function pickFlow(id) {
+  draft.value.flowId = id
+  draft.value.flowName = (props.flows || []).find(item => item.id === id)?.name || ''
+}
 const targetMeta = ref(null)
 const loading = ref(false)
 const error = ref(null)
@@ -59,6 +70,11 @@ const mappingOpen = ref(false)
 const mappingRows = ref([])
 const preSqlOpen = ref(false)
 const preSqlDraft = ref('')
+// 计算列的弹窗状态要在 watch 之前声明：watch 是 immediate 的，setup 期间就会用到
+const calcDialogOpen = ref(false)
+const calcEditing = ref(null)
+/** 当前展开的计算字段下标；-1 表示全部收起 */
+const openCalcIndex = ref(0)
 
 /** 数据库输出的三种写法，顺序按「由轻到重」排：追加、全量、按主键更新。 */
 const WRITE_MODES = [
@@ -138,6 +154,23 @@ watch(() => props.node, () => {
     newTableName.value = ''
     initTargetDbType()
     if (draft.value.targetId) loadTargetTables()
+  }
+  if (props.node.type === 'OPERATOR' && draft.value.operator === 'CALCULATE') {
+    // 老配置只有一列（alias/expression/type）：折成 fields 里的一条，界面只认新结构
+    if (!Array.isArray(draft.value.fields)) draft.value.fields = []
+    if (!draft.value.fields.length && (draft.value.alias || draft.value.expression)) {
+      draft.value.fields = [{
+        name: draft.value.alias || '',
+        type: draft.value.type || 'DECIMAL(38,10)',
+        expr: draft.value.expression || ''
+      }]
+    }
+    delete draft.value.alias
+    delete draft.value.expression
+    delete draft.value.type
+    calcDialogOpen.value = false
+    calcEditing.value = null
+    openCalcIndex.value = draft.value.fields.length ? 0 : -1
   }
   if (props.node.type === 'OPERATOR') emit('need-upstream')
 }, { immediate: true })
@@ -346,6 +379,64 @@ function dedupKeys() {
   return draft.value.keys
 }
 
+// ------------------------------------------------------- 添加计算列（多字段）
+
+/**
+ * 数据流里能用的计算函数：只放执行引擎白名单里的那些（见 DevExpressionValidator.FUNCTIONS）。
+ *
+ * <p>聚合函数、CASE、DATE_FORMAT / DATEDIFF 这些在逐行算子里跑不通（要么改变行数，
+ * 要么不是 H2 的函数），所以不进面板——列出来只会让人写出跑不了的表达式。
+ */
+const FLOW_FUNCTION_NAMES = [
+  'ABS', 'CEIL', 'FLOOR', 'ROUND', 'MOD', 'CONCAT', 'LENGTH', 'LOWER', 'UPPER',
+  'TRIM', 'REPLACE', 'COALESCE', 'NULLIF', 'YEAR', 'MONTH', 'DAY'
+]
+const CALC_FUNCTIONS = [
+  ...COMPUTED_FUNCTIONS.filter(item => FLOW_FUNCTION_NAMES.includes(item.name)),
+  { name: 'NOW', group: '日期', signature: 'NOW()', hint: '当前时间' }
+]
+const CALC_TYPES = CAST_TYPES.map(value => ({ value, label: value }))
+
+function calcFields() {
+  if (!Array.isArray(draft.value.fields)) draft.value.fields = []
+  return draft.value.fields
+}
+
+/** 弹窗里可选的上游字段：数据流只知道列名，类型留给数据库自己推断。 */
+const calcFieldOptions = computed(() => props.upstreamColumns.map(column => ({
+  name: column.label, dataType: '', numeric: false
+})))
+
+function openCalcField(index = null) {
+  const list = calcFields()
+  const item = index == null ? null : list[index]
+  calcEditing.value = item ? { index, name: item.name, type: item.type, expr: item.expr } : null
+  calcDialogOpen.value = true
+}
+
+function saveCalcField(payload) {
+  const list = calcFields()
+  const next = { name: payload.name, type: payload.type, expr: payload.expr }
+  if (payload.index == null) {
+    list.push(next)
+    openCalcIndex.value = list.length - 1
+  } else {
+    list[payload.index] = next
+    openCalcIndex.value = payload.index
+  }
+}
+
+function removeCalcField(index) {
+  const list = calcFields()
+  if (index == null || index < 0 || index >= list.length) return
+  list.splice(index, 1)
+  openCalcIndex.value = Math.min(openCalcIndex.value, list.length - 1)
+}
+
+function toggleCalc(index) {
+  openCalcIndex.value = openCalcIndex.value === index ? -1 : index
+}
+
 async function createExtractDataset() {
   const name = newDatasetName.value.trim()
   if (!name) {
@@ -439,6 +530,10 @@ function apply() {
   if (props.node.type === 'DB_INPUT' && String(draft.value.sql || '').trim()) {
     draft.value.mode = 'SQL'
   }
+  if (props.node.type === 'SUB_FLOW' && !draft.value.flowId) {
+    CdcMessage.warning('请选择要调用的子流程')
+    return
+  }
   const fallback = draft.value.operator
     ? (OPERATOR_LABELS[draft.value.operator] || meta.value.label)
     : meta.value.label
@@ -469,13 +564,25 @@ defineExpose({ snapshot })
       <cdc-form>
         <!-- 数据集输入 -->
         <template v-if="node.type === 'DATASET_INPUT'">
-          <cdc-form-item label="数据集" required>
+          <cdc-form-item label="数据集" required
+                         help="数据集在「数据准备」里维护；直连表 / SQL 实时读取，Excel 读取平台内的副本">
             <cdc-select :model-value="draft.datasetId" filterable placeholder="选择数据集"
                         @update:model-value="value => (draft.datasetId = value)">
               <cdc-option v-for="item in datasets" :key="item.id"
                           :label="`${item.name}（${item.datasetType}）`" :value="item.id"/>
             </cdc-select>
-            <div class="form-help">数据集在「数据准备」里维护；直连表 / SQL 实时读取，Excel 读取平台内的副本</div>
+          </cdc-form-item>
+        </template>
+
+        <!-- 子任务：执行另一条完整的数据流，上游可选 -->
+        <template v-else-if="node.type === 'SUB_FLOW'">
+          <cdc-form-item label="子流程" required
+                         help="子任务内部就是一条完整的数据流，不接上游也能单独运行；接了上游会先等上游跑完，并把上游数据透传给下游。支持多级串联（最多 5 层），不能引用自己，也不能形成环。">
+            <cdc-select :model-value="draft.flowId" filterable placeholder="选择要调用的数据流"
+                        @update:model-value="pickFlow">
+              <cdc-option v-for="item in flowOptions" :key="item.id"
+                          :label="`${item.name}（${item.nodeCount ?? 0} 个节点）`" :value="item.id"/>
+            </cdc-select>
           </cdc-form-item>
         </template>
 
@@ -496,7 +603,7 @@ defineExpose({ snapshot })
           </div>
           <div class="form-help nd-row-help">账户的数据库在「数据准备 → 连接账户」维护</div>
 
-          <cdc-form-item label="SQL 查询" required>
+          <cdc-form-item label="SQL 查询" required help="支持 SELECT / WITH 查询；点击查询框打开函数与表目录">
             <div class="nd-sql-preview" @click="sqlDialogOpen = true">
               <div class="nd-sql-gutter">
                 <span v-for="(line, index) in sqlLines" :key="index">{{ index + 1 }}</span>
@@ -504,7 +611,6 @@ defineExpose({ snapshot })
               <pre>{{ draft.sql || '点击编写 SQL 查询' }}</pre>
               <button type="button" class="nd-sql-edit">编辑</button>
             </div>
-            <div class="form-help">支持 SELECT / WITH 查询；点击查询框打开函数与表目录</div>
           </cdc-form-item>
 
           <cdc-form-item label="预览设置">
@@ -514,9 +620,9 @@ defineExpose({ snapshot })
               <cdc-option label="全部数据" value="ALL"/>
             </cdc-select>
           </cdc-form-item>
-          <cdc-form-item v-if="(draft.previewMode || 'LIMIT') !== 'ALL'" label="缓存数据行数">
+          <cdc-form-item v-if="(draft.previewMode || 'LIMIT') !== 'ALL'" label="缓存数据行数"
+                         help="运行时最多读取的行数，默认 10000">
             <cdc-input-number v-model="draft.limit" :min="1" :max="2000000" style="width:100%"/>
-            <div class="form-help">运行时最多读取的行数，默认 10000</div>
           </cdc-form-item>
 
           <SqlEditorDialog v-model="sqlDialogOpen" :sql="draft.sql || ''" :source-id="draft.sourceId"
@@ -619,23 +725,31 @@ defineExpose({ snapshot })
               <div class="form-help">COUNT 不选字段表示 COUNT(*)</div>
             </div>
 
-            <!-- 添加计算列 -->
-            <div v-else-if="draft.operator === 'CALCULATE'" class="nd-list">
-              <cdc-form-item label="新列名" required>
-                <cdc-input v-model="draft.alias" placeholder="含税金额"/>
-              </cdc-form-item>
-              <cdc-form-item label="表达式" required>
-                <cdc-input v-model="draft.expression" placeholder="amount * 1.13"/>
-                <div class="form-help">
-                  可用列：<span class="mono">{{ upstreamColumns.map(item => item.label).join('、') }}</span>
+            <!-- 添加计算列：一次可以加多个字段，弹窗与卡片编辑器的计算字段是同一个 -->
+            <div v-else-if="draft.operator === 'CALCULATE'" class="nd-calc">
+              <button type="button" class="nd-calc-add" @click="openCalcField()">添加计算字段</button>
+              <div class="nd-calc-title">已有计算字段（{{ calcFields().length }}）</div>
+              <div v-if="!calcFields().length" class="nd-calc-empty">还没有计算字段，点上面的按钮添加</div>
+              <div v-for="(field, index) in calcFields()" :key="index" class="nd-calc-item"
+                   :class="{ 'is-open': openCalcIndex === index }">
+                <div class="nd-calc-head">
+                  <button type="button" class="nd-calc-toggle"
+                          :aria-label="openCalcIndex === index ? '收起计算字段' : '展开计算字段'"
+                          @click="toggleCalc(index)">
+                    <ChevronDown :size="13"/>
+                  </button>
+                  <span class="nd-calc-name" :title="field.name">{{ field.name }}</span>
+                  <span class="nd-calc-type">{{ field.type }}</span>
+                  <button type="button" class="icon-btn" aria-label="编辑计算字段" @click="openCalcField(index)">
+                    <Pencil :size="12"/>
+                  </button>
+                  <button type="button" class="icon-btn danger-text" aria-label="删除计算字段"
+                          @click="removeCalcField(index)">
+                    <Trash2 :size="12"/>
+                  </button>
                 </div>
-              </cdc-form-item>
-              <cdc-form-item label="结果类型" required>
-                <cdc-select :model-value="draft.type"
-                            @update:model-value="value => (draft.type = value)">
-                  <cdc-option v-for="type in CAST_TYPES" :key="type" :label="type" :value="type"/>
-                </cdc-select>
-              </cdc-form-item>
+                <pre v-if="openCalcIndex === index" class="nd-calc-expr">{{ field.expr }}</pre>
+              </div>
             </div>
 
             <!-- 值替换 -->
@@ -776,11 +890,10 @@ defineExpose({ snapshot })
                   <cdc-option v-for="fn in ['SUM', 'COUNT', 'AVG', 'MIN', 'MAX']" :key="fn" :label="fn" :value="fn"/>
                 </cdc-select>
               </cdc-form-item>
-              <cdc-form-item label="列值" required>
+              <cdc-form-item label="列值" required help="这些值会变成输出列名，用逗号分隔">
                 <cdc-input :model-value="(draft.values || []).join(', ')"
                            placeholder="已支付, 未支付"
                            @update:model-value="value => (draft.values = value.split(',').map(item => item.trim()).filter(Boolean))"/>
-                <div class="form-help">这些值会变成输出列名，用逗号分隔</div>
               </cdc-form-item>
             </div>
 
@@ -821,7 +934,8 @@ defineExpose({ snapshot })
         <!-- 数据库输出 -->
         <!-- 数据集输出 -->
         <template v-else-if="node.type === 'DATASET_OUTPUT'">
-          <cdc-form-item label="数据集" required>
+          <cdc-form-item label="数据集" required
+                         help="库表数据集写回源表；Excel / 离线数据集写回平台副本，离线数据集首次运行后才会有数据">
             <cdc-select :model-value="draft.datasetId" filterable placeholder="选择数据集"
                         @update:model-value="value => (draft.datasetId = value)">
               <cdc-option v-for="item in datasetOptions" :key="item.id"
@@ -833,7 +947,6 @@ defineExpose({ snapshot })
                 {{ creatingDataset ? '创建中…' : '新建离线数据集' }}
               </button>
             </div>
-            <div class="form-help">库表数据集写回源表；Excel / 离线数据集写回平台副本，离线数据集首次运行后才会有数据</div>
           </cdc-form-item>
           <cdc-form-item label="写入模式">
             <cdc-radio-group :model-value="draft.mode || 'OVERWRITE'"
@@ -910,7 +1023,7 @@ defineExpose({ snapshot })
             </cdc-select>
           </cdc-form-item>
 
-          <cdc-form-item label="前置 SQL">
+          <cdc-form-item label="前置 SQL" help="写入前执行，可写多条、用分号分隔；与本次写入在同一事务里">
             <div class="nd-sql-preview" @click="openPreSql">
               <div class="nd-sql-gutter">
                 <span v-for="(line, index) in preSqlLines" :key="index">{{ index + 1 }}</span>
@@ -918,7 +1031,6 @@ defineExpose({ snapshot })
               <pre>{{ draft.preSql || '点击编写前置 SQL' }}</pre>
               <button type="button" class="nd-sql-edit">编辑</button>
             </div>
-            <div class="form-help">写入前执行，可写多条、用分号分隔；与本次写入在同一事务里</div>
           </cdc-form-item>
 
           <cdc-modal v-model="mappingOpen" title="字段映射" width="min(620px,94vw)">
@@ -972,6 +1084,16 @@ defineExpose({ snapshot })
           </cdc-modal>
         </template>
       </cdc-form>
+
+      <!-- 计算字段编辑器：与卡片编辑器共用同一个弹窗，只是函数目录与类型按执行引擎收窄 -->
+      <ComputedFieldDialog v-model="calcDialogOpen"
+                           :fields="calcFieldOptions"
+                           :computed="calcFields()"
+                           :editing="calcEditing"
+                           :functions="CALC_FUNCTIONS"
+                           :type-options="CALC_TYPES"
+                           @submit="saveCalcField"
+                           @remove="removeCalcField"/>
 
       <p v-if="error" class="nd-error">{{ error }}</p>
       <p v-if="loading" class="nd-loading">加载中…</p>

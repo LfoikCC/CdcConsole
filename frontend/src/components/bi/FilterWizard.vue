@@ -234,11 +234,10 @@ function submit() {
           </span>
         </div>
         <div class="bi-filter-row">
-          <span class="bi-filter-label">取值</span>
+          <span class="bi-filter-label">取值<cdc-help text="不选表示不过滤；最多展示 200 个候选值。"/></span>
           <div style="flex:1">
             <FilterValues :dataset-id="draft.datasetId" :column="draft.column" :multiple="draft.multiple"
                           :model-value="draft.values" @update:model-value="value => (draft.values = value)"/>
-            <div class="form-help">不选表示不过滤；最多展示 200 个候选值。</div>
           </div>
         </div>
       </template>
@@ -298,7 +297,7 @@ function submit() {
       <!-- 组合条件：多行，全部且 -->
       <template v-else-if="draft.type === 'combo'">
         <div class="bi-filter-row">
-          <span class="bi-filter-label">条件</span>
+          <span class="bi-filter-label">条件<cdc-help text="多个条件之间是「且」的关系。"/></span>
           <div class="bi-combo-list">
             <div v-for="(item, index) in draft.conditions" :key="index" class="bi-combo-row">
               <cdc-select :model-value="item.column" filterable placeholder="字段"
@@ -316,7 +315,6 @@ function submit() {
               </button>
             </div>
             <button type="button" class="btn btn-ghost btn-sm" @click="addCondition">+ 添加条件</button>
-            <div class="form-help">多个条件之间是「且」的关系。</div>
           </div>
         </div>
       </template>

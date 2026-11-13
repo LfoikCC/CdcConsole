@@ -4,6 +4,9 @@ import com.cdcplatform.model.PageResult;
 import com.cdcplatform.model.bi.BiCard;
 import com.cdcplatform.model.bi.BiDashboard;
 import com.cdcplatform.service.bi.BiDashboardService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -48,16 +51,18 @@ public class BiDashboardController {
     public record SaveCardsInput(Integer version, List<CardInput> cards) {
     }
 
-    public record QueryInput(Long datasetId, Map<String, Object> config) {
+    public record QueryInput(Long datasetId, Map<String, Object> config, Long offset, Integer limit) {
     }
 
     public record FiltersInput(List<Map<String, Object>> filters) {
     }
 
     private final BiDashboardService dashboards;
+    private final ObjectMapper objectMapper;
 
-    public BiDashboardController(BiDashboardService dashboards) {
+    public BiDashboardController(BiDashboardService dashboards, ObjectMapper objectMapper) {
         this.dashboards = dashboards;
+        this.objectMapper = objectMapper;
     }
 
     @GetMapping("/dashboards")
@@ -70,6 +75,14 @@ public class BiDashboardController {
         List<Map<String, Object>> rows = dashboards.list(q, status, isAdmin(authentication), folder).stream()
                 .map(this::view).toList();
         return PageResult.of(rows, page, size);
+    }
+
+    /** 页签计数：与列表同口径（目录 + 关键字），不含状态筛选。 */
+    @GetMapping("/dashboards/summary")
+    Object summary(@RequestParam(defaultValue = "") String q,
+                   @RequestParam(required = false) String folder,
+                   Authentication authentication) {
+        return dashboards.counts(q, isAdmin(authentication), folder);
     }
 
     /** 首页三块：最近发布、我最近看的、草稿。 */
@@ -90,8 +103,9 @@ public class BiDashboardController {
      */
     @GetMapping("/dashboards/{id}")
     Object detail(@PathVariable long id, @RequestParam(defaultValue = "false") boolean track,
+                  @RequestParam(defaultValue = "false") boolean published,
                   Authentication authentication) {
-        var detail = dashboards.detail(id, isAdmin(authentication));
+        var detail = dashboards.detail(id, isAdmin(authentication), published);
         // 先过可见性再记：否则只读用户能把看不见的草稿 id 塞进自己的最近查看
         if (track) dashboards.recordView(id, username(authentication));
         Map<String, Object> body = new LinkedHashMap<>(view(detail.dashboard()));
@@ -159,6 +173,12 @@ public class BiDashboardController {
         return view(dashboards.publish(id, false));
     }
 
+    /** 重置：把编辑页的草稿恢复成发布页看到的那一份（自动保存之后，这是唯一的「撤销到已发布」）。 */
+    @PostMapping("/dashboards/{id}/reset")
+    Object reset(@PathVariable long id) {
+        return view(dashboards.resetToPublished(id));
+    }
+
     @PutMapping("/dashboards/{id}/cards")
     Object saveCards(@PathVariable long id, @RequestBody SaveCardsInput input) {
         List<BiCard> cards = input.cards() == null ? List.of()
@@ -175,8 +195,27 @@ public class BiDashboardController {
     }
 
     @GetMapping("/dashboards/{id}/data")
-    Object data(@PathVariable long id, Authentication authentication) {
-        return dashboards.data(id, isAdmin(authentication));
+    Object data(@PathVariable long id, @RequestParam(defaultValue = "false") boolean published,
+                @RequestParam(required = false) String filters,
+                Authentication authentication) {
+        return dashboards.data(id, isAdmin(authentication), filters(filters), published);
+    }
+
+    /**
+     * 单张卡片翻页：数据表卡片专用。
+     *
+     * <p>用 GET 是为了只读角色——安全配置对所有非 GET 强制 ADMIN/OPERATOR，
+     * 而发布看板正是给只读角色看的。使用者当前选的筛选值因此只能走查询参数（JSON）。
+     */
+    @GetMapping("/dashboards/{id}/cards/{cardId}/rows")
+    Object cardRows(@PathVariable long id, @PathVariable long cardId,
+                    @RequestParam(defaultValue = "0") long offset,
+                    @RequestParam(defaultValue = "50") int limit,
+                    @RequestParam(defaultValue = "false") boolean published,
+                    @RequestParam(required = false) String filters,
+                    Authentication authentication) {
+        return dashboards.cardRows(id, cardId, isAdmin(authentication), published,
+                filters(filters), offset, limit);
     }
 
     /**
@@ -186,9 +225,10 @@ public class BiDashboardController {
      * 而且改定义要走 /dashboards/{id}/filters，权限和乐观锁都不一样。
      */
     @PostMapping("/dashboards/{id}/data")
-    Object dataWithFilters(@PathVariable long id, @RequestBody(required = false) FiltersInput input,
+    Object dataWithFilters(@PathVariable long id, @RequestParam(defaultValue = "false") boolean published,
+                           @RequestBody(required = false) FiltersInput input,
                            Authentication authentication) {
-        return dashboards.data(id, isAdmin(authentication), input == null ? null : input.filters());
+        return dashboards.data(id, isAdmin(authentication), input == null ? null : input.filters(), published);
     }
 
     /** 数据集行数：库表数据集的元数据里没有，编辑器打开时现算一次。 */
@@ -217,10 +257,27 @@ public class BiDashboardController {
         if (input.datasetId() == null) {
             throw new IllegalArgumentException("请先选择数据集");
         }
-        return dashboards.preview(input.datasetId(), input.config());
+        return dashboards.preview(input.datasetId(), input.config(), input.offset(), input.limit());
     }
 
     // ------------------------------------------------------------ internals
+
+    /**
+     * 查看页的筛选值走查询参数（GET 才能让只读角色用），这里按 JSON 解。
+     *
+     * <p>解不开就当没传：宁可少一层过滤，也不该让整张表打不开。
+     */
+    private List<Map<String, Object>> filters(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<List<Map<String, Object>>>() {
+            });
+        } catch (JsonProcessingException e) {
+            return null;
+        }
+    }
 
     private Map<String, Object> view(BiDashboard dashboard) {
         Map<String, Object> row = new LinkedHashMap<>();
@@ -235,6 +292,10 @@ public class BiDashboardController {
         row.put("createdAt", dashboard.createdAt());
         row.put("updatedAt", dashboard.updatedAt());
         row.put("publishedAt", dashboard.publishedAt());
+        // 已发布、但之后又保存过（updated_at 晚于 published_at）：发布页还是旧内容，提醒作者去发布
+        row.put("publishedStale", "PUBLISHED".equals(dashboard.status())
+                && dashboard.publishedAt() != null && dashboard.updatedAt() != null
+                && dashboard.updatedAt().isAfter(dashboard.publishedAt()));
         row.put("filters", dashboard.filters() == null ? List.of() : dashboard.filters());
         return row;
     }

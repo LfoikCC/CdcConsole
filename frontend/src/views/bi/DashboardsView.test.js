@@ -38,9 +38,16 @@ beforeEach(() => {
   identity.user = { role: 'ADMIN' }
   api.mockReset()
   api.mockImplementation(async (path) => {
-    if (path.startsWith('/bi/dashboards?size=100')) {
-      const inFolder = path.includes('folder=9')
-      return { items: inFolder ? [viewed, draft] : [published, viewed, draft] }
+    if (path.startsWith('/bi/dashboards/summary')) return { all: 3, published: 2, draft: 1 }
+    if (path.startsWith('/bi/dashboards?')) {
+      const params = new URL(`http://x${path}`).searchParams
+      const status = params.get('status')
+      const keyword = (params.get('q') || '').toLowerCase()
+      let items = [published, viewed, draft]
+      if (params.get('folder') === '9') items = items.filter(item => item.folderId === 9)
+      if (status) items = items.filter(item => item.status === status)
+      if (keyword) items = items.filter(item => item.name.toLowerCase().includes(keyword))
+      return { items, total: items.length, page: 0, size: 24 }
     }
     if (path === '/bi/dashboard-folders') return folders
     if (path === '/bi/dashboards/overview') return { published: [published], viewed: [viewed], drafts: [draft] }
@@ -70,7 +77,7 @@ describe('看板列表页', () => {
 
   it('从侧栏进入目录后按目录取数并显示面包屑', async () => {
     await mountView('/bi/dashboards?folder=9')
-    expect(api.mock.calls.some(([path]) => path === '/bi/dashboards?size=100&folder=9')).toBe(true)
+    expect(api.mock.calls.some(([path]) => path === '/bi/dashboards?page=0&size=24&folder=9')).toBe(true)
     // 面包屑：全部看板 / 供应链
     const crumbs = wrapper.findAll('.bi-crumb').map(item => item.text())
     expect(crumbs).toEqual(['全部看板', '供应链'])
@@ -86,6 +93,8 @@ describe('看板列表页', () => {
     expect(wrapper.find('.bi-overview').exists()).toBe(false)
 
     await wrapper.find('.search-box input').setValue('库存')
+    await new Promise(resolve => setTimeout(resolve, 320))
+    await flushPromises()
     expect(wrapper.findAll('.bi-list-card')).toHaveLength(1)
     expect(wrapper.text()).toContain('库存看板')
   })

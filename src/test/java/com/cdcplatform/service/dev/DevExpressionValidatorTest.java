@@ -141,4 +141,25 @@ class DevExpressionValidatorTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("缺少括号");
     }
+
+    @Test
+    void translatesBracePlaceholders() {
+        // 与卡片编辑器的计算字段写法一致：{字段名}
+        assertThat(DevExpressionValidator.translate("{amount} * 1.13", UPSTREAM))
+                .isEqualTo("up.\"C2\" * 1.13");
+        assertThat(DevExpressionValidator.translate("ROUND({amount}, 2)", UPSTREAM))
+                .isEqualTo("ROUND(up.\"C2\", 2)");
+    }
+
+    @Test
+    void rejectsUnknownBracePlaceholder() {
+        assertThatThrownBy(() -> DevExpressionValidator.translate("{nope} + 1", UPSTREAM))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nope");
+    }
+
+    @Test
+    void allowsNowForTimestampColumns() {
+        assertThat(DevExpressionValidator.translate("NOW()", UPSTREAM)).isEqualTo("NOW()");
+    }
 }

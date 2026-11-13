@@ -498,6 +498,62 @@ public class DevTempTableStore {
         }
     }
 
+    /**
+     * 只清理某一次运行留下的临时表和视图（名字都以 {@code T_<runId>_} 开头），返回删除的表数。
+     *
+     * <p>以前每次运行结束都调 {@link #dropAll()} 清空整个 DEV_TMP：两条数据流并行时，
+     * 先结束的那条会把另一条正在用的中间表删掉，报错还指向后结束的那条，极难排查。
+     * 调度上线后同一条流虽然串行，不同的流仍会并行，所以这里必须按运行清理。
+     */
+    public int dropRun(long runId) {
+        String schema = schema();
+        String prefix = ("T_" + runId + "_").toUpperCase(java.util.Locale.ROOT);
+        List<String> views = new ArrayList<>();
+        List<String> tables = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection()) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(ensureColumnCatalog());
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES "
+                            + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME LIKE ?")) {
+                statement.setString(1, schema.toUpperCase(java.util.Locale.ROOT));
+                statement.setString(2, prefix + "%");
+                try (ResultSet rs = statement.executeQuery()) {
+                    while (rs.next()) {
+                        String name = rs.getString(1);
+                        if ("VIEW".equalsIgnoreCase(rs.getString(2))) {
+                            views.add(name);
+                        } else {
+                            tables.add(name);
+                        }
+                    }
+                }
+            }
+            for (String view : views) {
+                try (Statement drop = connection.createStatement()) {
+                    drop.execute("DROP VIEW IF EXISTS " + quote(schema) + "." + quote(view));
+                }
+            }
+            for (String table : tables) {
+                try (Statement drop = connection.createStatement()) {
+                    drop.execute("DROP TABLE IF EXISTS " + quote(schema) + "." + quote(table));
+                }
+            }
+            if (!tables.isEmpty()) {
+                // 目录里的 TABLE_NAME 是「schema.表名」全名，按 schema + 前缀精确匹配
+                try (PreparedStatement clear = connection.prepareStatement(
+                        "DELETE FROM " + catalog() + " WHERE UPPER(TABLE_NAME) LIKE ?")) {
+                    clear.setString(1, (schema + "." + prefix + "%").toUpperCase(java.util.Locale.ROOT));
+                    clear.executeUpdate();
+                }
+            }
+        } catch (SQLException e) {
+            log.warn("清理运行 {} 的临时表失败：{}", runId, e.getMessage());
+        }
+        return tables.size();
+    }
+
     /** 清空整个 DEV_TMP，返回删除的表数。 */
     public int dropAll() {
         List<String> tables = new ArrayList<>();

@@ -69,7 +69,10 @@ body { font-size:14px; line-height:1.5; background:var(--bg); color:var(--fg); }
 .icon-btn:hover { background:var(--brand-subtle); color:var(--fg); }
 
 /* ---------- inputs ---------- */
-input,select,textarea { border-radius:var(--radius-control); border-color:var(--border); background:var(--card); height:var(--control-height); padding:6px 10px; font-size:14px; }
+/* textarea 不在这里设 height：多行输入框的高度要由 rows 或布局决定，
+   统一压成 32px 会把 SQL 编辑器、表达式编辑器都挤成一行高 */
+input,select { border-radius:var(--radius-control); border-color:var(--border); background:var(--card); height:var(--control-height); padding:6px 10px; font-size:14px; }
+textarea { border-radius:var(--radius-control); border-color:var(--border); background:var(--card); padding:6px 10px; font-size:14px; }
 /* 聚焦不换边框：光标本身的闪烁已经能说明在输入状态，边框跟着变会一直跳 */
 input:focus,select:focus,textarea:focus { border-color:var(--border); box-shadow:none; }
 .select-trigger { border-radius:var(--radius-control); border-color:var(--border); background:var(--card); font-size:14px; }
@@ -91,10 +94,35 @@ input:focus,select:focus,textarea:focus { border-color:var(--border); box-shadow
 .kpi-value,.metric-value,.difference-cards strong { font:600 24px/1.2 inherit; font-variant-numeric:tabular-nums; letter-spacing:-0.01em; }
 .detail-grid dd,.source-grid dd { font:600 16px/1.4 inherit; font-variant-numeric:tabular-nums; }
 .table-wrap { border-radius:var(--radius-card); border-color:var(--border); background:var(--card); }
-table { font-size:14px; }
-thead { background:var(--card); }
-th { padding:10px 16px; font-size:12px; font-weight:600; color:var(--muted-fg); border-bottom:1px solid var(--border); background:var(--card); }
-td { padding:11px 16px; border-bottom:1px solid var(--border-subtle); color:var(--fg); }
+
+/* ---- 表格：尺寸统一走 styles.css 的 --table-* 令牌 ----
+   密度类挂在表格容器上，th/td 通过自定义属性继承，和选择器特异性无关 */
+.table-wrap, .bi-table-box { --table-row-h:42px; --table-cell-py:10px; --table-cell-px:14px; --table-font-size:13.5px; }
+.table-wrap.is-compact, .bi-table-box.is-compact {
+  --table-row-h:34px; --table-cell-py:6px; --table-cell-px:10px;
+  --table-font-size:12.5px; --table-head-py:6px; --table-head-font-size:11.5px;
+}
+.table-wrap.is-comfortable, .bi-table-box.is-comfortable {
+  --table-row-h:54px; --table-cell-py:16px; --table-cell-px:16px;
+  --table-font-size:14.5px; --table-head-py:10px; --table-head-font-size:12.5px;
+}
+/* 关竖线 / 开斑马纹都只换令牌：边框本身还在，不会引起列宽抖动 */
+.bi-table-box.is-flat { --table-grid-line:transparent; }
+.bi-table-box:not(.is-striped) { --table-stripe-bg:transparent; }
+
+table { font-size:var(--table-font-size,14px); }
+thead { background:var(--table-head-bg,var(--card)); }
+th { padding:var(--table-head-py,10px) var(--table-cell-px,16px); font-size:var(--table-head-font-size,12px); font-weight:600; color:var(--table-head-fg,var(--muted-fg)); border-bottom:1px solid var(--table-head-line,var(--border)); background:var(--table-head-bg,var(--card)); }
+td { padding:var(--table-cell-py,11px) var(--table-cell-px,16px); border-bottom:1px solid var(--table-line,var(--border-subtle)); color:var(--fg); }
+/* 行高只作用于数据表；预览表（.nd-preview-table / .flow-preview-table / .field-grid）保持自己的紧凑行高 */
+.table-wrap table td, .bi-table td { height:var(--table-row-h,auto); }
+
+/* 竖线只给看板的数据表卡片：列表页保持原来的「只有横线」观感。
+   只画右边，border-collapse 下不会叠成 2px；末列不画，外层已有 1px 边框 */
+.bi-table th, .bi-table td { border-right:1px solid var(--table-grid-line,transparent); }
+.bi-table th:last-child, .bi-table td:last-child { border-right:0; }
+/* 斑马纹同样只用在数据表卡片上，且刷在 td 上：刷 tr 会被 td 的背景盖住 */
+.bi-table-box.is-striped .bi-table tbody tr.bi-row.is-alt > td { background:var(--table-stripe-bg); }
 /* Metabase tables stay single-line; long values scroll inside the wrapper instead of stacking rows. */
 .table-wrap th,.table-wrap td { white-space:nowrap; }
 .table-wrap td .alert-message,.table-wrap td .wrap { white-space:normal; }
@@ -103,7 +131,7 @@ td { padding:11px 16px; border-bottom:1px solid var(--border-subtle); color:var(
 .checkpoint-table td { white-space:normal; overflow-wrap:anywhere; }
 /* rows only become focusable when the table actually handles row clicks */
 .table-wrap tbody tr[tabindex] { cursor:pointer; }
-.table-wrap tbody tr[tabindex]:hover { background:var(--row-hover); }
+.table-wrap tbody tr[tabindex]:hover > td { background:var(--row-hover); }
 .table-wrap tbody tr[tabindex]:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
 .table-wrap td .task-desc { white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis; }
 .task-table td:first-child { width:260px; max-width:260px; }
@@ -111,15 +139,15 @@ td { padding:11px 16px; border-bottom:1px solid var(--border-subtle); color:var(
 /* keep the source→target pair on one line so the row stays compact */
 .table-wrap .flow { flex-wrap:nowrap; }
 .table-wrap .flow-node { display:inline-flex; align-items:center; }
+/* 列宽约束留在这里；左右内边距跟随密度令牌，不要写死 */
 .task-table td:nth-child(2) { min-width:104px; }
-.task-table th,.task-table td { padding-left:12px; padding-right:12px; }
 /* long machine values truncate instead of pushing the action column off-screen */
 .task-table td:nth-child(7),.task-table td:nth-child(9) { max-width:205px; overflow:hidden; text-overflow:ellipsis; }
 .table-wrap { overflow-x:auto; }
 .table-wrap td .mono,td.mono { font-variant-numeric:tabular-nums; }
 .table-wrap { scrollbar-gutter:stable; }
-tbody tr:hover { background:var(--row-hover); }
-tbody tr:last-child td { border-bottom:none; }
+tbody tr:hover > td { background:var(--table-hover-bg,var(--row-hover)); }
+tbody tr:last-child > td { border-bottom:none; }
 .mono,.log-row { font-family:var(--mono); font-size:12px; }
 .mapping-head { background:var(--muted); font-size:13px; }
 .table-footer,.log-pagination,.pagination { font-size:13px; }

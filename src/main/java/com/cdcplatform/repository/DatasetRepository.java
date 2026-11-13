@@ -2,6 +2,7 @@ package com.cdcplatform.repository;
 
 import com.cdcplatform.model.dataset.Dataset;
 import com.cdcplatform.model.dataset.DatasetColumn;
+import com.cdcplatform.model.dataset.DatasetFolder;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -22,28 +23,72 @@ public class DatasetRepository {
         this.jdbc = jdbc;
     }
 
-    public List<Dataset> datasets(String q, String type) {
-        var sql = new StringBuilder("SELECT * FROM cdc_dataset WHERE 1=1");
+    /** 列表与统计共用的过滤条件：SQL 片段 + 具名参数。 */
+    private record Filter(String where, Map<String, Object> params) {
+    }
+
+    private Filter filter(String q, String type, List<Long> folderIds, boolean rootOnly) {
+        StringBuilder where = new StringBuilder();
+        Map<String, Object> params = new LinkedHashMap<>();
         if (q != null && !q.isBlank()) {
-            sql.append(" AND LOWER(name) LIKE :like");
+            where.append(" AND LOWER(name) LIKE :like");
+            params.put("like", "%" + q.trim().toLowerCase() + "%");
         }
         if (type != null && !type.isBlank()) {
             // 「数据库」这一栏包含选表和自定义 SQL 两种，前端传的是 DB
             if ("DB".equalsIgnoreCase(type.trim())) {
-                sql.append(" AND dataset_type IN ('TABLE', 'SQL')");
+                where.append(" AND dataset_type IN ('TABLE', 'SQL')");
             } else {
-                sql.append(" AND dataset_type = :type");
+                where.append(" AND dataset_type = :type");
+                params.put("type", type.trim().toUpperCase(java.util.Locale.ROOT));
             }
         }
-        sql.append(" ORDER BY updated_at DESC, id DESC");
-        var spec = jdbc.sql(sql.toString());
-        if (q != null && !q.isBlank()) {
-            spec = spec.param("like", "%" + q.trim().toLowerCase() + "%");
+        if (rootOnly) {
+            where.append(" AND folder_id IS NULL");
+        } else if (folderIds != null && !folderIds.isEmpty()) {
+            where.append(" AND folder_id IN (");
+            for (int i = 0; i < folderIds.size(); i++) {
+                if (i > 0) where.append(", ");
+                where.append(":f").append(i);
+                params.put("f" + i, folderIds.get(i));
+            }
+            where.append(")");
         }
-        if (type != null && !type.isBlank() && !"DB".equalsIgnoreCase(type.trim())) {
-            spec = spec.param("type", type.trim().toUpperCase(java.util.Locale.ROOT));
+        return new Filter(where.toString(), params);
+    }
+
+    private org.springframework.jdbc.core.simple.JdbcClient.StatementSpec bind(
+            org.springframework.jdbc.core.simple.JdbcClient.StatementSpec spec, Map<String, Object> params) {
+        for (var entry : params.entrySet()) {
+            spec = spec.param(entry.getKey(), entry.getValue());
         }
+        return spec;
+    }
+
+    /**
+     * 数据集列表。
+     *
+     * @param folderIds 只看这些文件夹（调用方把子树 id 算进来）；null/空表示不按文件夹过滤
+     * @param rootOnly  只看根目录（folder_id IS NULL）
+     */
+    public List<Dataset> datasets(String q, String type, List<Long> folderIds, boolean rootOnly) {
+        Filter filter = filter(q, type, folderIds, rootOnly);
+        var spec = bind(jdbc.sql("SELECT * FROM cdc_dataset WHERE 1=1" + filter.where()
+                + " ORDER BY updated_at DESC, id DESC"), filter.params());
         return spec.query((rs, n) -> read(rs)).list();
+    }
+
+    /** 按类型统计（目录与关键字同列表口径，不受类型筛选影响）。 */
+    public Map<String, Long> countByType(String q, List<Long> folderIds, boolean rootOnly) {
+        Filter filter = filter(q, null, folderIds, rootOnly);
+        var spec = bind(jdbc.sql("SELECT dataset_type, COUNT(*) AS total FROM cdc_dataset WHERE 1=1"
+                + filter.where() + " GROUP BY dataset_type"), filter.params());
+        Map<String, Long> counts = new LinkedHashMap<>();
+        spec.query((rs, n) -> {
+            counts.put(rs.getString("dataset_type"), rs.getLong("total"));
+            return null;
+        }).list();
+        return counts;
     }
 
     public Dataset dataset(long id) {
@@ -93,17 +138,66 @@ public class DatasetRepository {
     public long create(Dataset dataset, List<DatasetColumn> columns) {
         long id = dataset.id() == null ? nextId() : dataset.id();
         jdbc.sql("INSERT INTO cdc_dataset(id,name,description,dataset_type,account_id,database_name,table_name," +
-                        "sql_text,storage_schema,storage_table,row_count,column_count,status,created_by,created_at,updated_at) " +
-                        "VALUES(:id,:name,:desc,:type,:account,:db,:table,:sql,:schema,:storage,:rows,:cols,:status,:by,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+                        "sql_text,storage_schema,storage_table,row_count,column_count,status,created_by,folder_id,created_at,updated_at) " +
+                        "VALUES(:id,:name,:desc,:type,:account,:db,:table,:sql,:schema,:storage,:rows,:cols,:status,:by,:folder,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
                 .param("id", id).param("name", dataset.name()).param("desc", dataset.description())
                 .param("type", dataset.datasetType()).param("account", dataset.accountId())
                 .param("db", dataset.databaseName()).param("table", dataset.tableName())
                 .param("sql", dataset.sqlText()).param("schema", dataset.storageSchema())
                 .param("storage", dataset.storageTable()).param("rows", dataset.rowCount())
                 .param("cols", dataset.columnCount()).param("status", dataset.status())
-                .param("by", dataset.createdBy()).update();
+                .param("by", dataset.createdBy()).param("folder", dataset.folderId()).update();
         saveColumns(id, columns);
         return id;
+    }
+
+    /** 移动到文件夹；folderId 传 null 表示移回根目录。 */
+    public void moveToFolder(long id, Long folderId) {
+        jdbc.sql("UPDATE cdc_dataset SET folder_id = :folder, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .param("id", id).param("folder", folderId).update();
+    }
+
+    // ------------------------------------------------------------- folders
+
+    public List<DatasetFolder> folders() {
+        return jdbc.sql("SELECT * FROM cdc_dataset_folder ORDER BY name, id")
+                .query((rs, n) -> new DatasetFolder(rs.getLong("id"), rs.getString("name"),
+                        (Long) rs.getObject("parent_id")))
+                .list();
+    }
+
+    public DatasetFolder folder(long id) {
+        return jdbc.sql("SELECT * FROM cdc_dataset_folder WHERE id = :id").param("id", id)
+                .query((rs, n) -> new DatasetFolder(rs.getLong("id"), rs.getString("name"),
+                        (Long) rs.getObject("parent_id")))
+                .optional()
+                .orElseThrow(() -> new IllegalArgumentException("文件夹 " + id + " 不存在"));
+    }
+
+    public long createFolder(String name, Long parentId) {
+        long id = nextId();
+        jdbc.sql("INSERT INTO cdc_dataset_folder (id, name, parent_id) VALUES (:id, :name, :parentId)")
+                .param("id", id).param("name", name).param("parentId", parentId).update();
+        return id;
+    }
+
+    public void renameFolder(long id, String name) {
+        jdbc.sql("UPDATE cdc_dataset_folder SET name = :name, updated_at = CURRENT_TIMESTAMP WHERE id = :id")
+                .param("id", id).param("name", name).update();
+    }
+
+    /**
+     * 删除文件夹：子文件夹与其中的数据集一并上移到父级，不删数据。
+     *
+     * <p>先读出 parentId 再改子级，否则 SQL 里自引用会读到已被改写的行。
+     */
+    public void deleteFolder(long id) {
+        Long parentId = folder(id).parentId();
+        jdbc.sql("UPDATE cdc_dataset_folder SET parent_id = :parentId WHERE parent_id = :id")
+                .param("parentId", parentId).param("id", id).update();
+        jdbc.sql("UPDATE cdc_dataset SET folder_id = :parentId WHERE folder_id = :id")
+                .param("parentId", parentId).param("id", id).update();
+        jdbc.sql("DELETE FROM cdc_dataset_folder WHERE id = :id").param("id", id).update();
     }
 
     public void saveColumns(long datasetId, List<DatasetColumn> columns) {
@@ -203,6 +297,7 @@ public class DatasetRepository {
                 rs.getLong("row_count"), rs.getInt("column_count"), rs.getString("status"),
                 rs.getString("created_by"),
                 rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class));
+                rs.getObject("updated_at", OffsetDateTime.class),
+                (Long) rs.getObject("folder_id", Long.class));
     }
 }

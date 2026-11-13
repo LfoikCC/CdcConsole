@@ -25,6 +25,8 @@ class BiDashboardRepositoryTest {
     BiDashboardRepository dashboards;
     @Autowired
     DatasetRepository datasets;
+    @Autowired
+    com.cdcplatform.service.bi.BiDashboardService service;
 
     private static BiCard card(String type, String title, Long datasetId, int x, int w) {
         return new BiCard(null, type, title, datasetId, x, 0, w, 8,
@@ -76,7 +78,7 @@ class BiDashboardRepositoryTest {
     @Test
     void countsDashboardsReferencingADataset() {
         long datasetId = datasets.create(new Dataset(null, "订单", "", "TABLE", null, "CDC-SOURCE",
-                "Orders", null, null, null, 0, 0, "READY", "admin", null, null), List.of());
+                "Orders", null, null, null, 0, 0, "READY", "admin", null, null, null), List.of());
         long id = dashboards.create("引用检查", "", "admin", null);
         dashboards.replaceCards(id, List.of(card("bar", "用了订单", datasetId, 0, 6)));
 
@@ -167,5 +169,80 @@ class BiDashboardRepositoryTest {
         dashboards.delete(older);
         dashboards.delete(newer);
         dashboards.delete(draft);
+    }
+
+    @Test
+    void keepsPublishedSnapshotIndependentFromTheDraft() {
+        long id = dashboards.create("发布快照", "", "admin", null);
+        dashboards.replaceCards(id, List.of(card("bar", "已发布卡", null, 0, 6)));
+        dashboards.updateFilters(id, List.of(Map.of("id", "f1", "datasetId", 1L, "column", "region")));
+
+        dashboards.savePublished(id, dashboards.cards(id), dashboards.dashboard(id).filters());
+        // 发布之后继续改草稿：保存卡片不该动到快照
+        dashboards.replaceCards(id, List.of(card("kpi", "草稿卡", null, 0, 3)));
+
+        var published = dashboards.published(id);
+        assertThat(published).isNotNull();
+        assertThat(published.cards()).extracting(BiCard::title).containsExactly("已发布卡");
+        assertThat(published.filters()).extracting(item -> item.get("column")).containsExactly("region");
+        assertThat(dashboards.cards(id)).extracting(BiCard::title).containsExactly("草稿卡");
+
+        dashboards.delete(id);
+    }
+
+    @Test
+    void detailReturnsTheSnapshotForThePublishedView() {
+        long id = dashboards.create("快照详情", "", "admin", null);
+        dashboards.replaceCards(id, List.of(card("bar", "已发布卡", null, 0, 6)));
+        dashboards.savePublished(id, dashboards.cards(id), List.of());
+        dashboards.setStatus(id, "PUBLISHED");
+        dashboards.replaceCards(id, List.of(card("kpi", "草稿卡", null, 0, 3)));
+
+        // 编辑器（draft）看新卡，发布页看快照
+        assertThat(service.detail(id, true, false).cards()).extracting(BiCard::title).containsExactly("草稿卡");
+        assertThat(service.detail(id, true, true).cards()).extracting(BiCard::title).containsExactly("已发布卡");
+        // 只读角色无论怎么传都拿快照
+        assertThat(service.detail(id, false, false).cards()).extracting(BiCard::title).containsExactly("已发布卡");
+
+        // 老数据没有快照：退回草稿，而不是把已发布的看板显示成空
+        long legacy = dashboards.create("老看板", "", "admin", null);
+        dashboards.replaceCards(legacy, List.of(card("bar", "老卡", null, 0, 6)));
+        dashboards.setStatus(legacy, "PUBLISHED");
+        assertThat(service.detail(legacy, true, true).cards()).extracting(BiCard::title).containsExactly("老卡");
+
+        dashboards.delete(id);
+        dashboards.delete(legacy);
+    }
+
+    @Test
+    void resetRestoresTheDraftFromThePublishedSnapshot() {
+        long id = dashboards.create("重置看板", "", "admin", null);
+        dashboards.replaceCards(id, List.of(card("bar", "已发布卡", null, 0, 6)));
+        dashboards.savePublished(id, dashboards.cards(id),
+                List.of(Map.of("id", "f1", "datasetId", 1L, "column", "region")));
+        dashboards.setStatus(id, "PUBLISHED");
+        // 发布之后又改了卡片和筛选器
+        dashboards.replaceCards(id, List.of(card("kpi", "草稿卡", null, 0, 3)));
+        dashboards.updateFilters(id, List.of());
+
+        service.resetToPublished(id);
+
+        assertThat(dashboards.cards(id)).extracting(BiCard::title).containsExactly("已发布卡");
+        assertThat(dashboards.dashboard(id).filters()).extracting(item -> item.get("column"))
+                .containsExactly("region");
+        // 恢复之后草稿就等于发布内容，不该再被算成「有改动」
+        var restored = dashboards.dashboard(id);
+        assertThat(restored.updatedAt().isAfter(restored.publishedAt())).isFalse();
+
+        dashboards.delete(id);
+    }
+
+    @Test
+    void resetIsRejectedForADraftDashboard() {
+        long id = dashboards.create("没发布过", "", "admin", null);
+        assertThatThrownBy(() -> service.resetToPublished(id))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("还没发布");
+        dashboards.delete(id);
     }
 }

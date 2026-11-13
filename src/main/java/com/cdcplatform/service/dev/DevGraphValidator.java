@@ -22,7 +22,7 @@ import java.util.Set;
  * <ul>
  *   <li>环 → 拓扑排序无解，执行会卡死在第一层</li>
  *   <li>没有输出节点 → 跑一遍什么也没发生，用户会以为成功了</li>
- *   <li>非输入节点入度为 0 → 它没有上游数据，读不到任何行</li>
+ *   <li>需要上游的节点入度为 0 → 它没有上游数据，读不到任何行（子任务例外，它自带完整流程）</li>
  *   <li>输出节点多入边 → 本阶段语义未定义，宁可拒绝也不猜</li>
  * </ul>
  */
@@ -35,9 +35,11 @@ public class DevGraphValidator {
     public static final String TYPE_DB_OUTPUT = "DB_OUTPUT";
     public static final String TYPE_DATASET_INPUT = "DATASET_INPUT";
     public static final String TYPE_DATASET_OUTPUT = "DATASET_OUTPUT";
+    /** 子任务：引用另一条数据流，在本条流跑完后把下游那条也跑掉，用来串调度链。 */
+    public static final String TYPE_SUB_FLOW = "SUB_FLOW";
 
     private static final Set<String> TYPES = Set.of(TYPE_DB_INPUT, TYPE_SQL_INPUT, TYPE_OPERATOR,
-            TYPE_DB_OUTPUT, TYPE_DATASET_INPUT, TYPE_DATASET_OUTPUT);
+            TYPE_DB_OUTPUT, TYPE_DATASET_INPUT, TYPE_DATASET_OUTPUT, TYPE_SUB_FLOW);
 
     /** 与前端调色板、DevOperatorSql 的分发保持一致；大小写不敏感，统一按大写比对。 */
     private static final Set<String> OPERATORS = Set.of(
@@ -79,11 +81,7 @@ public class DevGraphValidator {
         }
 
         Map<String, Integer> inDegree = new HashMap<>();
-        Map<String, List<String>> downstream = new HashMap<>();
-        byId.keySet().forEach(id -> {
-            inDegree.put(id, 0);
-            downstream.put(id, new ArrayList<>());
-        });
+        byId.keySet().forEach(id -> inDegree.put(id, 0));
 
         Set<String> seenEdges = new HashSet<>();
         for (DevEdge edge : edges) {
@@ -101,34 +99,41 @@ public class DevGraphValidator {
                 continue;
             }
             inDegree.merge(edge.to(), 1, Integer::sum);
-            downstream.get(edge.from()).add(edge.to());
         }
 
+        // 哪些节点真的有数据往下走：子任务本身不产出数据，只有接了数据上游时才透传
+        Set<String> dataNodes = dataProducingNodes(byId, edges);
+
+        // 子任务也算「有结果」：它的产物是下游那条数据流的运行，不该再被要求额外挂一个输出节点
         boolean hasOutput = byId.values().stream()
-                .anyMatch(n -> TYPE_DB_OUTPUT.equals(n.type()) || TYPE_DATASET_OUTPUT.equals(n.type()));
+                .anyMatch(n -> TYPE_DB_OUTPUT.equals(n.type()) || TYPE_DATASET_OUTPUT.equals(n.type())
+                        || TYPE_SUB_FLOW.equals(n.type()));
         if (!hasOutput) {
             errors.add(new Issue(null, "graph", "数据流缺少数据库输出节点，运行不会产生任何结果"));
         }
 
         for (DevNode node : byId.values()) {
             int degree = inDegree.getOrDefault(node.id(), 0);
-            boolean input = TYPE_DB_INPUT.equals(node.type()) || TYPE_SQL_INPUT.equals(node.type())
-                    || TYPE_DATASET_INPUT.equals(node.type());
-            int required = requiredInputs(node);
-            if (input && degree > 0) {
-                errors.add(new Issue(node.id(), "edge", "输入节点 " + node.id() + " 不能有上游"));
+            int min = minInputs(node);
+            int max = maxInputs(node);
+            if (degree < min) {
+                errors.add(new Issue(node.id(), "edge", min == 2
+                        ? "节点 " + node.id() + " 需要两个上游（左、右），当前只有 " + degree + " 条入边"
+                        : "节点 " + node.id() + " 缺少上游输入"));
             }
-            if (!input && degree == 0) {
-                errors.add(new Issue(node.id(), "edge", "节点 " + node.id() + " 缺少上游输入"));
+            if (degree > max) {
+                errors.add(new Issue(node.id(), "edge", max == 0
+                        ? "输入节点 " + node.id() + " 不能有上游"
+                        : max == 2
+                                ? "节点 " + node.id() + " 只接受两个上游（左、右），当前有 " + degree + " 条入边"
+                                : "节点 " + node.id() + " 有多个上游；每个节点只接受一条入边"));
             }
-            if (!input && degree > required) {
-                errors.add(new Issue(node.id(), "edge", required == 2
-                        ? "节点 " + node.id() + " 需要两个上游（左、右），当前有 " + degree + " 条入边"
-                        : "节点 " + node.id() + " 有多个上游；每个节点只接受一条入边"));
-            }
-            if (!input && required == 2 && degree == 1) {
+            // 子任务可以不接上游：它内部就是一条完整的数据流。但它自己不产出数据，
+            // 所以「接在它后面、又真的需要数据」的节点运行期必然读不到表——在保存阶段就拦住。
+            // 两个子任务串在一起是合法的：下游子任务只把上游当「跑完了」的屏障，不读数据。
+            if (degree > 0 && needsData(node) && !dataNodes.contains(node.id())) {
                 errors.add(new Issue(node.id(), "edge",
-                        "节点 " + node.id() + " 需要两个上游（左、右），当前只有 1 条入边"));
+                        "节点 " + node.id() + " 的上游链路没有数据（子任务本身不产出数据），请给它接一个数据来源"));
             }
             if (forExecution) {
                 validateConfig(node, errors);
@@ -234,6 +239,7 @@ public class DevGraphValidator {
                 }
             }
             case TYPE_DATASET_INPUT -> requireNumber(config, "datasetId", node, errors, "请选择数据集");
+            case TYPE_SUB_FLOW -> requireNumber(config, "flowId", node, errors, "请选择要调用的子任务");
             case TYPE_DATASET_OUTPUT -> {
                 requireNumber(config, "datasetId", node, errors, "请选择数据集");
                 Object mode = config.get("mode");
@@ -304,16 +310,31 @@ public class DevGraphValidator {
                 }
             }
             case "CALCULATE" -> {
-                requireText(config, "alias", node, errors, "请填写新列名");
-                requireText(config, "expression", node, errors, "请填写计算表达式");
-                String type = textOf(config.get("type"));
-                if (type == null) {
-                    errors.add(new Issue(node.id(), "type", "请选择计算结果类型"));
-                } else if (!DevOperatorSql.CAST_TYPES.contains(type.toUpperCase(Locale.ROOT))) {
-                    errors.add(new Issue(node.id(), "type", "不支持的计算结果类型：" + type));
+                // 一次可以加多个计算字段；老配置（单列 alias/expression/type）也读成一条
+                List<Map<String, String>> fields = DevOperatorSql.calculateFields(config);
+                if (fields.isEmpty()) {
+                    errors.add(new Issue(node.id(), "fields", "添加计算列至少需要一个计算字段"));
+                    return;
                 }
-                String expression = textOf(config.get("expression"));
-                if (expression != null) {
+                Set<String> names = new LinkedHashSet<>();
+                for (Map<String, String> field : fields) {
+                    String name = field.get("name");
+                    if (name == null || name.isBlank()) {
+                        errors.add(new Issue(node.id(), "fields", "计算字段缺少名称"));
+                    } else if (!names.add(name)) {
+                        errors.add(new Issue(node.id(), "fields", "计算字段名称重复：" + name));
+                    }
+                    String type = field.get("type");
+                    if (type == null || type.isBlank()) {
+                        errors.add(new Issue(node.id(), "type", "请选择计算结果类型"));
+                    } else if (!DevOperatorSql.CAST_TYPES.contains(type.toUpperCase(Locale.ROOT))) {
+                        errors.add(new Issue(node.id(), "type", "不支持的计算结果类型：" + type));
+                    }
+                    String expression = field.get("expr");
+                    if (expression == null || expression.isBlank()) {
+                        errors.add(new Issue(node.id(), "expression", "请填写计算表达式"));
+                        continue;
+                    }
                     // 语法错误不必等到运行；这条检查不需要上游列
                     try {
                         DevExpressionValidator.checkSyntax(expression);
@@ -447,17 +468,80 @@ public class DevGraphValidator {
         return textOf(config.get("table")) == null && textOf(config.get("sql")) != null;
     }
 
-    /** 入边数量要求：输入节点 0，输出节点 1，双输入算子 2，其余 1。 */
-    private static int requiredInputs(DevNode node) {
+    /**
+     * 入边数量下限：子任务 0（上游可选），其余等于上限。
+     *
+     * <p>子任务内部是一条完整的数据流，本身就是起点；接了上游时相当于「等上游跑完再跑」，
+     * 并把上游数据透传给下游。输入节点的下限天然是 0，不需要单独列。
+     */
+    private static int minInputs(DevNode node) {
+        return TYPE_SUB_FLOW.equals(node.type()) ? 0 : maxInputs(node);
+    }
+
+    /** 入边数量上限：输入节点 0，其余 1，双输入算子 2。 */
+    private static int maxInputs(DevNode node) {
         if (TYPE_DB_INPUT.equals(node.type()) || TYPE_SQL_INPUT.equals(node.type())
                 || TYPE_DATASET_INPUT.equals(node.type())) {
             return 0;
         }
-        if (TYPE_DB_OUTPUT.equals(node.type()) || TYPE_DATASET_OUTPUT.equals(node.type())) {
-            return 1;
-        }
         Object operator = node.configOrEmpty().get("operator");
-        return DevOperatorSql.isTwoInput(operator == null ? null : String.valueOf(operator)) ? 2 : 1;
+        boolean twoInputs = TYPE_OPERATOR.equals(node.type())
+                && DevOperatorSql.isTwoInput(operator == null ? null : String.valueOf(operator));
+        return twoInputs ? 2 : 1;
+    }
+
+    /**
+     * 这个节点是不是「必须拿到数据才能跑」。
+     *
+     * <p>算子和输出都要读上游的列与行；子任务不要——它只把上游当成「跑完了」的屏障，
+     * 所以两个子任务可以直接串起来，不需要中间有数据源。
+     */
+    private static boolean needsData(DevNode node) {
+        return TYPE_OPERATOR.equals(node.type()) || TYPE_DB_OUTPUT.equals(node.type())
+                || TYPE_DATASET_OUTPUT.equals(node.type());
+    }
+
+    /**
+     * 推导出真正有数据输出的节点集合。
+     *
+     * <p>输入节点自带数据；其余节点只要「全部上游都有数据」就能把数据传下去。子任务同理：
+     * 接了有数据的上游就透传，没接上游（纯调度链的一环）就不产出数据。
+     * 这里用定点迭代而不是按拓扑序走一遍，是因为节点顺序由调用方给，不能假设已经是拓扑序。
+     */
+    private static Set<String> dataProducingNodes(Map<String, DevNode> byId, List<DevEdge> edges) {
+        Map<String, List<String>> upstream = new HashMap<>();
+        byId.keySet().forEach(id -> upstream.put(id, new ArrayList<>()));
+        for (DevEdge edge : edges) {
+            if (edge.from() == null || edge.to() == null
+                    || !byId.containsKey(edge.from()) || !byId.containsKey(edge.to())
+                    || edge.from().equals(edge.to())) {
+                continue;
+            }
+            upstream.get(edge.to()).add(edge.from());
+        }
+
+        Set<String> data = new HashSet<>();
+        byId.values().stream()
+                .filter(node -> TYPE_DB_INPUT.equals(node.type()) || TYPE_SQL_INPUT.equals(node.type())
+                        || TYPE_DATASET_INPUT.equals(node.type()))
+                .forEach(node -> data.add(node.id()));
+
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (DevNode node : byId.values()) {
+                if (data.contains(node.id())) {
+                    continue;
+                }
+                List<String> ups = upstream.getOrDefault(node.id(), List.of());
+                if (ups.isEmpty() || !ups.stream().allMatch(data::contains)) {
+                    continue;
+                }
+                data.add(node.id());
+                changed = true;
+            }
+        }
+        return data;
     }
 
     private void requireText(Map<String, Object> config, String field, DevNode node,

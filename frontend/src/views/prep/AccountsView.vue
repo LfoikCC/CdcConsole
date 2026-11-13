@@ -206,16 +206,6 @@ onMounted(load)
 </script>
 
 <template>
-  <header class="page-header">
-    <div>
-      <h1>数据账户</h1>
-      <p>统一的数据库连接凭证。一个账户既能作为同步源，也能作为写入目标，按类型自动限定可用角色。</p>
-    </div>
-    <div class="header-actions">
-      <button v-if="isAdmin" class="console-btn primary" @click="openCreate"><CirclePlus :size="16"/>新建数据账户</button>
-    </div>
-  </header>
-
   <section class="panel">
     <div class="toolbar task-filters">
       <div class="search-box">
@@ -228,6 +218,7 @@ onMounted(load)
       </cdc-select>
       <span class="toolbar-spacer"/>
       <button class="console-btn" :disabled="loading" @click="load">刷新</button>
+      <button v-if="isAdmin" class="console-btn primary" @click="openCreate"><CirclePlus :size="14"/>新建数据账户</button>
     </div>
 
     <div class="table-wrap">
@@ -271,7 +262,8 @@ onMounted(load)
     <cdc-form label-position="top">
       <div class="two-cols">
         <cdc-form-item label="账户名称" required><cdc-input v-model="form.name" maxlength="160"/></cdc-form-item>
-        <cdc-form-item label="账户类型" required>
+        <cdc-form-item label="账户类型" required
+                       help="账户类型决定可用角色：Kafka 只能作为目标；StarRocks 可查询、可写入，作为源时按轮询读取。">
           <cdc-select v-model="form.accountType" style="width:100%" @change="typeChanged">
             <cdc-option v-for="item in TYPES" :key="item.value" :label="item.label" :value="item.value" :brand="item.value"/>
           </cdc-select>
@@ -314,7 +306,6 @@ onMounted(load)
       </template>
 
       <cdc-form-item label="状态"><cdc-switch v-model="form.enabled" active-text="启用"/></cdc-form-item>
-      <div class="form-help">账户类型决定可用角色：Kafka 只能作为目标；StarRocks 可查询、可写入，作为源时按轮询读取。</div>
     </cdc-form>
     <template #footer>
       <cdc-button :loading="testing" @click="testConnection"><PlugZap :size="14"/>测试连接</cdc-button>

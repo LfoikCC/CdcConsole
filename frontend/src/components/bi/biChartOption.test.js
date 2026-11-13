@@ -82,6 +82,50 @@ describe('biChartOption', () => {
     expect(option.series[0].label.show).toBe(false)
   })
 
+  it('keeps the plot padding even on all four sides', () => {
+    const bar = chartOptionFor(barCard, data)
+    // 卡片本来就不高，top:40 / bottom:64 会把图压扁；四边统一 16
+    expect(bar.grid).toMatchObject({ left: 16, right: 16, top: 16, bottom: 16 })
+
+    // 线图、面积图、堆积图用的是同一套边距
+    for (const type of ['line', 'area', 'stack', 'combo']) {
+      const option = chartOptionFor({ type, config: barCard.config }, data)
+      expect(option.grid).toMatchObject({ left: 16, right: 16, top: 16, bottom: 16 })
+    }
+  })
+
+  it('moves only the bottom edge when the legend is on', () => {
+    const withLegend = chartOptionFor(
+      { type: 'bar', config: { ...barCard.config, showLegend: true } }, data)
+    expect(withLegend.legend.show).toBe(true)
+    // 图例挂在底部，底边要让到它上面；其余三边不变
+    expect(withLegend.grid.bottom).toBe(32)
+    expect(withLegend.grid).toMatchObject({ left: 16, right: 16, top: 16 })
+
+    // 条形图同理
+    const hbar = chartOptionFor({ type: 'hbar', config: { showLegend: true } }, data)
+    expect(hbar.grid.bottom).toBe(32)
+  })
+
+  it('only widens the right edge for 条形图 with data labels', () => {
+    // 标签挂在柱子右侧，需要额外空间；不开标签时只留刻度文字的半格外溢
+    expect(chartOptionFor({ type: 'hbar', config: { showLabel: true } }, data).grid.right).toBe(76)
+    expect(chartOptionFor({ type: 'hbar' }, data).grid.right).toBe(24)
+    // 竖向图表不受影响
+    expect(chartOptionFor(barCard, data).grid.right).toBe(16)
+  })
+
+  it('gives the top edge room for axis names and data labels only', () => {
+    const twoAxes = chartOptionFor({
+      type: 'line',
+      config: { metrics: [{ column: 'amount', agg: 'SUM', axis: 'left' }, { column: 'id', agg: 'COUNT', axis: 'right' }] }
+    }, data)
+    // 双轴的轴名贴在轴顶端（nameGap 15 + 8px 内边距），上边要给到 36，否则会被裁掉
+    expect(twoAxes.grid.top).toBe(36)
+    expect(chartOptionFor({ type: 'bar', config: { showLabel: true } }, data).grid.top).toBe(26)
+    expect(chartOptionFor({ type: 'bar' }, data).grid.top).toBe(16)
+  })
+
   it('turns bar charts sideways for 条形图', () => {
     const option = chartOptionFor({ type: 'hbar' }, data)
     // 分类挪到 y 轴，数值轴在 x 上

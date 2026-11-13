@@ -187,13 +187,66 @@ export function cardMeta(type) {
 /** 单卡最多取多少行，和后端 cdc.bi.max-rows 保持一致。 */
 export const MAX_LIMIT = 20000
 
+// ------------------------------------------------------------------ 表格外观
+/**
+ * 行密度三档。rowHeight 是 JS 算虚拟滚动窗口用的，必须和 CSS 的 --table-row-h 一致。
+ *
+ * <p>面板上不再让用户选（默认固定紧凑），但配置字段保留：老卡片存过 comfortable 的
+ * 仍然按存的渲染，将来要放开也只需要把 UI 加回来。
+ */
+export const TABLE_DENSITIES = [
+  { value: 'compact', label: '紧凑', rowHeight: 34 },
+  { value: 'default', label: '标准', rowHeight: 42 },
+  { value: 'comfortable', label: '宽松', rowHeight: 54 }
+]
+export const TABLE_ROW_HEIGHTS = Object.fromEntries(TABLE_DENSITIES.map(item => [item.value, item.rowHeight]))
+/** 表头高度：0 = 跟随密度（由上下内边距撑），其余按像素定死。 */
+export const TABLE_HEADER_MIN = 24
+export const TABLE_HEADER_MAX = 120
+/** 表头底色：默认（令牌）/ 浅灰（--muted）/ 品牌浅色。 */
+export const TABLE_HEADER_TONES = [
+  { value: 'default', label: '默认' },
+  { value: 'muted', label: '浅灰' },
+  { value: 'brand', label: '品牌浅色' }
+]
+
+/**
+ * 表格卡片外观配置的归一化。
+ *
+ * <p>老卡片没有这些键，全部走兜底；配置是手改/历史数据时也不能把渲染搞崩，
+ * 所以枚举只认白名单、高度只认范围内的有限数。返回的对象直接给 BiDataTable 读。
+ */
+export function tableStyle(config = {}) {
+  // 默认紧凑：数据表卡片空间小，紧凑能多看好几行
+  const density = TABLE_ROW_HEIGHTS[config?.density] ? config.density : 'compact'
+  const height = Number(config?.headerHeight)
+  return {
+    density,
+    rowHeight: TABLE_ROW_HEIGHTS[density],
+    // 竖线默认开（数据表卡片就是要竖线分隔），斑马纹、自动换行默认关
+    gridLines: config?.gridLines !== false,
+    striped: config?.striped === true,
+    wrap: config?.wrap === true,
+    headerHeight: Number.isFinite(height) && height >= TABLE_HEADER_MIN && height <= TABLE_HEADER_MAX
+      ? Math.round(height)
+      : 0,
+    headerTone: TABLE_HEADER_TONES.some(item => item.value === config?.headerTone) ? config.headerTone : 'default'
+  }
+}
+
 /** 新建卡片时的配置骨架：各类型字段不同，但结构统一，后端按缺省值解析。 */
 export function blankConfig(type) {
   // 默认不限制：以前给 100 行，看图的人会以为数据只有这么多
   const base = { dimensions: [], metrics: [], filters: [], sort: { by: 'none', index: 0, dir: 'desc' }, limit: MAX_LIMIT, text: '' }
   if (type === 'text') return { ...base, limit: 1 }
   if (type === 'kpi') return { ...base, limit: 1 }
-  if (type === 'table') return { ...base, pagination: false, pageSize: 50, showRowIndex: false }
+  if (type === 'table') {
+    return {
+      ...base, pagination: false, pageSize: 50, showRowIndex: false,
+      density: 'compact', gridLines: true, striped: false, wrap: false,
+      headerHeight: 0, headerTone: 'default', columnWidths: {}
+    }
+  }
   return base
 }
 

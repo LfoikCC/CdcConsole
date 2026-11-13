@@ -1,16 +1,20 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Pencil, Play } from 'lucide-vue-next'
+import { AlarmClock, ArrowLeft, Pencil, Play } from 'lucide-vue-next'
 import { api } from '../../api'
 import { can } from '../../auth'
 import { CdcMessage } from '../../components/ui/feedback'
+import FlowScheduleDialog from '../../components/dev/FlowScheduleDialog.vue'
+import { formatTime, nextRunText, scheduleText, triggerText } from '../../triggerMeta'
 
 const route = useRoute()
 const router = useRouter()
 const id = Number(route.params.id)
 
 const flow = ref(null)
+// 列表文案里的预设名称来自服务端，随调度一起刷新
+const presets = ref([])
 const runs = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -20,19 +24,19 @@ const loading = ref(true)
 const error = ref(null)
 
 const isAdmin = computed(() => can('admin'))
-/** 把 ISO 时间压成 `YYYY-MM-DD HH:mm:ss`：原始串带微秒与时区，在窄栏里会折行。 */
-function formatTime(value) {
-  return value ? String(value).replace('T', ' ').slice(0, 19) : '—'
-}
-
 const runLabels = { RUNNING: '运行中', SUCCEEDED: '成功', FAILED: '失败', CANCELED: '已取消' }
 const runClasses = { RUNNING: 'status-running', SUCCEEDED: 'status-running', FAILED: 'status-failed', CANCELED: 'status-paused' }
+
+// 调度配置弹窗：保存后重新拉一次详情，下次运行时间要立刻反映出来
+const scheduleDialog = ref(false)
 
 async function load() {
   loading.value = true
   error.value = null
   try {
     flow.value = await api(`/flows/${id}`)
+    presets.value = await api('/flows/schedule/presets').then(list => (Array.isArray(list) ? list : []))
+      .catch(() => [])
     const body = await api(`/flows/${id}/runs?page=${page.value - 1}&size=${pageSize}`)
     runs.value = body.items || []
     total.value = body.total || 0
@@ -72,6 +76,9 @@ onMounted(load)
           <p class="muted">{{ flow?.description || '暂无描述' }}</p>
         </div>
         <div class="header-actions">
+          <button v-if="isAdmin" class="console-btn" @click="scheduleDialog = true">
+            <AlarmClock :size="14"/>调度配置
+          </button>
           <button v-if="isAdmin" class="console-btn" @click="router.push(`/dev/flows/${id}/edit`)">
             <Pencil :size="14"/>编辑
           </button>
@@ -92,6 +99,22 @@ onMounted(load)
           <div><span>处理行数</span><strong class="mono">{{ flow.lastRunRows ?? 0 }}</strong></div>
         </div>
       </section>
+
+      <!-- 调度信息条：和运行状态分开展示，避免一条 strip 塞两种语义 -->
+      <section v-if="flow && flow.scheduleType" class="detail-summary">
+        <div class="task-strip">
+          <div><span>调度</span>
+            <strong :class="{ dim: !flow.scheduleEnabled }">{{ scheduleText(flow, presets) }}</strong>
+          </div>
+          <div><span>下次运行</span><strong class="mono">{{ nextRunText(flow) }}</strong></div>
+          <div class="schedule-edit">
+            <button v-if="isAdmin" class="btn btn-ghost btn-sm" @click="scheduleDialog = true">修改</button>
+          </div>
+        </div>
+        <p v-if="flow.scheduleError" class="alert-bar error schedule-error">
+          上次调度失败：{{ flow.scheduleError }}
+        </p>
+      </section>
     </div>
 
     <section class="panel">
@@ -99,7 +122,7 @@ onMounted(load)
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>运行 ID</th><th>状态</th><th>开始时间</th><th>耗时</th>
+            <tr><th>运行 ID</th><th>状态</th><th>触发方式</th><th>开始时间</th><th>耗时</th>
                 <th>成功节点</th><th>处理行数</th><th>说明</th></tr>
           </thead>
           <tbody>
@@ -111,6 +134,7 @@ onMounted(load)
                   <i/>{{ runLabels[item.status] || item.status }}
                 </span>
               </td>
+              <td class="dim">{{ triggerText(item.triggerType) }}</td>
               <td class="mono dim">{{ formatTime(item.startedAt) }}</td>
               <td class="mono">{{ item.durationMs == null ? '—' : `${item.durationMs} ms` }}</td>
               <td class="mono">{{ item.nodeSucceeded }} / {{ item.nodeTotal }}</td>
@@ -129,5 +153,12 @@ onMounted(load)
                         @update:current-page="value => { page = value; load() }"/>
       </div>
     </section>
+
+    <FlowScheduleDialog v-model="scheduleDialog" :flow="flow" @saved="load"/>
   </div>
 </template>
+
+<style scoped>
+.schedule-edit { margin-left: auto; }
+.schedule-error { margin-top: 8px; }
+</style>

@@ -17,8 +17,8 @@ const router = createRouter({
     { path: '/audit', component: AuditView, meta: { title: '审计日志' } },
     { path: '/tasks', component: TasksView, meta: { title: '同步任务' } },
     { path: '/monitor', component: MonitorView, meta: { title: '任务监控' } },
-    { path: '/tasks/new', component: TaskWizardPage, meta: { title: '新建同步任务', requiresAdmin: true } },
-    { path: '/tasks/:id/edit', component: TaskWizardPage, meta: { title: '编辑同步任务', requiresAdmin: true } },
+    { path: '/tasks/new', component: TaskWizardPage, meta: { title: '新建同步任务', requiresAdmin: true, immersive: true } },
+    { path: '/tasks/:id/edit', component: TaskWizardPage, meta: { title: '编辑同步任务', requiresAdmin: true, immersive: true } },
     { path: '/tasks/:id', component: TaskDetailView, meta: { title: '任务详情' } },
     // 旧地址：数据连接已并入数据准备的数据账户
     { path: '/connections', redirect: '/prep/accounts' },
@@ -29,7 +29,7 @@ const router = createRouter({
     // 数据准备
     { path: '/prep', redirect: '/prep/datasets' },
     { path: '/prep/datasets', component: () => import('./views/prep/DatasetsView.vue'), meta: { title: '数据集' } },
-    { path: '/prep/datasets/new', component: () => import('./views/prep/DatasetWizard.vue'), meta: { title: '新建数据集', requiresAdmin: true } },
+    { path: '/prep/datasets/new', component: () => import('./views/prep/DatasetWizard.vue'), meta: { title: '新建数据集', requiresAdmin: true, immersive: true } },
     { path: '/prep/datasets/:id', component: () => import('./views/prep/DatasetDetailView.vue'), meta: { title: '数据集详情' } },
     { path: '/prep/accounts', component: () => import('./views/prep/AccountsView.vue'), meta: { title: '数据账户' } },
 

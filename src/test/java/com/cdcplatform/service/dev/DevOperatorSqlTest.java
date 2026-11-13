@@ -273,6 +273,37 @@ class DevOperatorSqlTest {
                 .hasMessageContaining("不支持的计算结果类型");
     }
 
+    @Test
+    void calculateAddsEveryFieldInTheList() {
+        var plan = operators.plan("CALCULATE", Map.of("fields", List.of(
+                Map.of("name", "含税金额", "type", "DECIMAL(38,10)", "expr", "{amount} * 1.13"),
+                Map.of("name", "更新时间", "type", "TIMESTAMP", "expr", "NOW()"))), UP, UPSTREAM);
+
+        assertThat(plan.columns()).extracting(ColumnMeta::label)
+                .containsExactly("id", "amount", "status", "含税金额", "更新时间");
+        assertThat(plan.columns().get(3).h2Type()).isEqualTo("DECIMAL(38,10)");
+        assertThat(plan.columns().get(4).index()).isEqualTo(5);
+        assertThat(plan.selectSql())
+                .contains("CAST(up.\"C2\" * 1.13 AS DECIMAL(38,10))")
+                .contains("CAST(NOW() AS TIMESTAMP)");
+    }
+
+    @Test
+    void calculateRejectsDuplicateNamesInsideTheList() {
+        assertThatThrownBy(() -> operators.plan("CALCULATE", Map.of("fields", List.of(
+                Map.of("name", "x", "type", "DOUBLE", "expr", "amount"),
+                Map.of("name", "x", "type", "DOUBLE", "expr", "amount"))), UP, UPSTREAM))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("重名");
+    }
+
+    @Test
+    void calculateRejectsAnEmptyFieldList() {
+        assertThatThrownBy(() -> operators.plan("CALCULATE", Map.of(), UP, UPSTREAM))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("至少添加一个计算字段");
+    }
+
     // -------------------------------------------------------- REPLACE_VALUE
 
     @Test

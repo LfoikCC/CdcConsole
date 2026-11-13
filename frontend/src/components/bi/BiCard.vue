@@ -14,7 +14,7 @@ const props = defineProps({
   loading: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['select', 'drag-start', 'resize-start', 'open'])
+const emit = defineEmits(['select', 'drag-start', 'resize-start', 'open', 'page-size', 'page', 'column-widths'])
 
 // 没起名就用类型名：只读页如果标题为空、标题栏又被藏起来，卡片就会变成一块没有标识的白板
 const title = computed(() => (props.card.title || '').trim() || CARD_LABELS[props.card.type] || '卡片')
@@ -39,7 +39,9 @@ function onHeaderPointerDown(event) {
       <span class="bi-card-title">{{ title }}</span>
     </div>
     <div class="bi-card-body">
-      <BiCardView :card="card" :data="data" :loading="loading"/>
+      <BiCardView :card="card" :data="data" :loading="loading"
+                  @page-size="emit('page-size', $event)" @page="emit('page', $event)"
+                  @column-widths="emit('column-widths', $event)"/>
     </div>
     <template v-if="editable">
       <span class="bi-card-resize e" @pointerdown.stop.prevent="emit('resize-start', $event, 'e')"/>

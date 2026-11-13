@@ -16,7 +16,7 @@ class DevFlowExecutorCancelTest {
     private final DevFlowExecutor executor = new DevFlowExecutor(flows, mock(ConfigRepository.class),
             mock(DevGraphValidator.class), mock(DevNodeReader.class), mock(DevOperatorSql.class),
             mock(DevTargetWriter.class), mock(DevDatasetReader.class), mock(DevTempTableStore.class),
-            new DevProperties());
+            new DevProperties(), new DevFlowChainGuard(flows));
 
     @Test
     void rejectsCancellingAFinishedRun() {

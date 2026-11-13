@@ -5,10 +5,14 @@ import { Plus, RefreshCw, Search, Workflow } from 'lucide-vue-next'
 import { api } from '../../api'
 import { can } from '../../auth'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
+import FlowScheduleDialog from '../../components/dev/FlowScheduleDialog.vue'
+import { formatTime, nextRunText, scheduleText } from '../../triggerMeta'
 
 const route = useRoute()
 const router = useRouter()
 const flows = ref([])
+// 预设可以被用户增删，列表里的「每天 02:00」这类描述要用服务端那份
+const presets = ref([])
 const total = ref(0)
 const summary = ref({ total: 0, running: 0, failed: 0, succeeded: 0 })
 const page = ref(1)
@@ -58,6 +62,15 @@ const folderOptions = computed(() => {
   }).sort((a, b) => a.path.localeCompare(b.path, 'zh'))
 })
 
+async function loadPresets() {
+  try {
+    const list = await api('/flows/schedule/presets')
+    presets.value = Array.isArray(list) ? list : []
+  } catch {
+    presets.value = []
+  }
+}
+
 async function loadFolders() {
   try {
     const body = await api('/flow-folders')
@@ -74,12 +87,14 @@ async function load() {
     const params = new URLSearchParams({ page: String(page.value - 1), size: String(pageSize), view: view.value })
     if (q.value) params.set('q', q.value)
     if (status.value) params.set('status', status.value)
-    if (folderParam.value) params.set('folder', folderParam.value)
+    // 在根目录搜索时要连归档进子文件夹的一起搜；在目录内搜索只看本目录的子树
+    const scope = folderParam.value || (q.value.trim() ? 'all' : '')
+    if (scope) params.set('folder', scope)
     const body = await api(`/flows?${params}`)
     flows.value = body.items || []
     total.value = body.total || 0
     // 统计与列表同口径，否则会出现「卡片 5 条、列表 0 条」
-    summary.value = await api(`/flows/summary${folderParam.value ? `?folder=${folderParam.value}` : ''}`)
+    summary.value = await api(`/flows/summary${scope ? `?folder=${scope}` : ''}`)
   } catch (e) {
     error.value = e.message
   } finally {
@@ -145,6 +160,15 @@ function openMove(flow) {
   moveDialog.value = true
 }
 
+// 调度配置弹窗：列表和详情页共用一个组件
+const scheduleDialog = ref(false)
+const scheduleFlow = ref(null)
+
+function openSchedule(flow) {
+  scheduleFlow.value = flow
+  scheduleDialog.value = true
+}
+
 async function confirmMove() {
   try {
     await api(`/flows/${moveFlowTarget.value.id}/folder`, {
@@ -169,6 +193,7 @@ watch(() => route.query.folder, () => { page.value = 1; load() })
 
 onMounted(() => {
   loadFolders()
+  loadPresets()
   load()
 })
 </script>
@@ -221,7 +246,7 @@ onMounted(() => {
         <thead>
           <tr>
             <th>数据流</th><th>节点数</th><th>版本</th><th>最近运行</th>
-            <th>处理行数</th><th>最近状态</th><th>更新时间</th><th>操作</th>
+            <th>处理行数</th><th>最近状态</th><th>调度</th><th>更新时间</th><th>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -232,7 +257,9 @@ onMounted(() => {
             </td>
             <td class="mono">{{ flow.nodeCount }}</td>
             <td class="mono">v{{ flow.version }}</td>
-            <td class="mono dim">{{ flow.lastRunAt || '从未运行' }}</td>
+            <td class="mono dim" :title="flow.lastRunAt || ''">
+              {{ flow.lastRunAt ? formatTime(flow.lastRunAt) : '从未运行' }}
+            </td>
             <td class="mono">{{ flow.lastRunRows ?? 0 }}</td>
             <td>
               <span v-if="flow.lastRunStatus" class="status-badge" :class="runClasses[flow.lastRunStatus] || 'status-paused'">
@@ -240,12 +267,27 @@ onMounted(() => {
               </span>
               <span v-else class="dim">—</span>
             </td>
-            <td class="mono dim">{{ flow.updatedAt }}</td>
+            <td>
+              <div v-if="flow.scheduleType" class="schedule-cell">
+                <span :class="{ dim: !flow.scheduleEnabled }">{{ scheduleText(flow, presets) }}</span>
+                <!-- 调度失败（图非法等）比「下次运行」更重要，优先显示；悬停看完整原因 -->
+                <div v-if="flow.scheduleError" class="schedule-next is-error" :title="flow.scheduleError">
+                  上次调度失败
+                </div>
+                <div v-else-if="flow.scheduleEnabled" class="schedule-next"
+                     :class="{ 'is-pending': !!flow.schedulePendingAt }">
+                  {{ nextRunText(flow) }}
+                </div>
+              </div>
+              <span v-else class="dim">未配置</span>
+            </td>
+            <td class="mono dim" :title="flow.updatedAt || ''">{{ formatTime(flow.updatedAt) }}</td>
             <td>
               <div class="row-actions">
                 <RouterLink class="btn btn-ghost btn-sm" :to="`/dev/flows/${flow.id}`">详情</RouterLink>
                 <cdc-menu>
                   <button @click="runFlow(flow)">运行</button>
+                  <button v-if="isAdmin" @click="openSchedule(flow)">调度配置</button>
                   <button v-if="isAdmin" @click="openMove(flow)">移动到文件夹</button>
                   <button v-if="isAdmin" @click="router.push(`/dev/flows/${flow.id}/edit`)">编辑</button>
                   <button v-if="isAdmin" class="danger" @click="remove(flow)">删除</button>
@@ -272,11 +314,10 @@ onMounted(() => {
 
   <cdc-modal v-model="moveDialog" title="移动到文件夹">
     <cdc-form>
-      <cdc-form-item label="目标文件夹">
+      <cdc-form-item label="目标文件夹" help="留空表示移到根目录">
         <cdc-select v-model="moveTargetFolder" filterable clearable placeholder="根目录" style="width:100%">
           <cdc-option v-for="f in folderOptions" :key="f.id" :label="f.path" :value="f.id"/>
         </cdc-select>
-        <div class="form-help">留空表示移到根目录</div>
       </cdc-form-item>
     </cdc-form>
     <template #footer>
@@ -284,4 +325,13 @@ onMounted(() => {
       <cdc-button type="primary" @click="confirmMove">移动</cdc-button>
     </template>
   </cdc-modal>
+
+  <FlowScheduleDialog v-model="scheduleDialog" :flow="scheduleFlow" @saved="load"/>
 </template>
+
+<style scoped>
+.schedule-cell { display: flex; flex-direction: column; gap: 2px; }
+.schedule-next { font: 11px var(--mono); color: var(--muted-fg); }
+.schedule-next.is-pending { color: var(--warning-text); }
+.schedule-next.is-error { color: var(--danger-text); }
+</style>

@@ -5,7 +5,10 @@ import com.cdcplatform.model.dev.DevGraph;
 import com.cdcplatform.repository.DevFlowRepository;
 import com.cdcplatform.service.ConsoleIdentityService;
 import com.cdcplatform.service.dev.DevFlowExecutor;
+import com.cdcplatform.service.dev.DevFlowChainGuard;
+import com.cdcplatform.service.dev.DevFlowScheduleService;
 import com.cdcplatform.service.dev.DevGraphValidator;
+import com.cdcplatform.service.dev.SchedulePresetService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -33,11 +36,19 @@ public class DevFlowController {
     private final DevFlowRepository flows;
     private final DevFlowExecutor executor;
     private final DevGraphValidator validator;
+    private final DevFlowScheduleService schedules;
+    private final DevFlowChainGuard chains;
+    private final SchedulePresetService presets;
 
-    public DevFlowController(DevFlowRepository flows, DevFlowExecutor executor, DevGraphValidator validator) {
+    public DevFlowController(DevFlowRepository flows, DevFlowExecutor executor, DevGraphValidator validator,
+                             DevFlowScheduleService schedules, DevFlowChainGuard chains,
+                             SchedulePresetService presets) {
         this.flows = flows;
         this.executor = executor;
         this.validator = validator;
+        this.schedules = schedules;
+        this.chains = chains;
+        this.presets = presets;
     }
 
     public record FlowInput(String name, String description, DevGraph graph, Long folderId) {
@@ -53,6 +64,10 @@ public class DevFlowController {
     }
 
     public record MoveInput(Long folderId) {
+    }
+
+    /** 调度配置：{@code type} = CRON / INTERVAL，{@code intervalSeconds} 只在 INTERVAL 时有意义。 */
+    public record ScheduleInput(Boolean enabled, String type, String cron, Long intervalSeconds) {
     }
 
     @GetMapping("/flows")
@@ -113,11 +128,15 @@ public class DevFlowController {
     /**
      * 解析 folder 参数。
      *
-     * <p>不传 / 传 root 都表示根目录（「数据流」入口就是根目录）；传数字表示该文件夹及其子孙。
+     * <p>不传 / 传 root 都表示根目录（「数据流」入口就是根目录）；传数字表示该文件夹及其子孙；
+     * 传 {@code all} 表示不限目录（根目录搜索时要能搜到归档进子文件夹的数据流）。
      */
     private FolderScope folderScope(String folder) {
         if (folder == null || folder.isBlank() || "root".equalsIgnoreCase(folder)) {
             return new FolderScope(null, true);
+        }
+        if ("all".equalsIgnoreCase(folder.trim())) {
+            return new FolderScope(null, false);
         }
         try {
             return new FolderScope(subtreeIds(Long.parseLong(folder.trim())), false);
@@ -172,6 +191,14 @@ public class DevFlowController {
         body.put("createdAt", flow.createdAt());
         body.put("updatedAt", flow.updatedAt());
         body.put("folderId", flow.folderId());
+        body.put("scheduleEnabled", flow.scheduleEnabled());
+        body.put("scheduleType", flow.scheduleType());
+        body.put("scheduleCron", flow.scheduleCron());
+        body.put("scheduleIntervalSeconds", flow.scheduleIntervalSeconds());
+        body.put("nextRunAt", flow.scheduleNextRunAt());
+        body.put("schedulePendingAt", flow.schedulePendingAt());
+        body.put("scheduleError", flow.scheduleError());
+        body.put("scheduleErrorAt", flow.scheduleErrorAt());
         return body;
     }
 
@@ -202,9 +229,52 @@ public class DevFlowController {
     }
 
     @PostMapping("/flows/validate")
-    Object validate(@RequestBody FlowInput input) {
+    Object validate(@RequestBody FlowInput input, @RequestParam(required = false) Long flowId) {
         var report = validator.validate(input.graph(), false);
-        return Map.of("valid", report.valid(), "errors", report.errors(), "order", report.order());
+        List<DevGraphValidator.Issue> errors = new ArrayList<>(report.errors());
+        // 子任务的跨流引用（成环/不存在）只有这里能查：结构校验是纯函数，不碰数据库
+        for (String problem : chains.problems(flowId, input.graph())) {
+            errors.add(new DevGraphValidator.Issue(null, "subflow", problem));
+        }
+        return Map.of("valid", errors.isEmpty(), "errors", errors, "order", report.order());
+    }
+
+    // ------------------------------------------------------------- schedule
+
+    /** 保存调度（定时 / 固定间隔）。仅 ADMIN：默认的 adminOnly 规则已覆盖，无需白名单。 */
+    @PutMapping("/flows/{id}/schedule")
+    Object saveSchedule(@PathVariable long id, @RequestBody ScheduleInput input) {
+        return schedules.save(id, input.enabled(), input.type(), input.cron(), input.intervalSeconds());
+    }
+
+    /** 清空调度配置，数据流回到「未配置」。 */
+    @DeleteMapping("/flows/{id}/schedule")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void clearSchedule(@PathVariable long id) {
+        schedules.clear(id);
+    }
+
+    /**
+     * cron 预览：返回接下来 3 次时间。表达式非法时返回 {@code valid=false} 而不是 400，
+     * 弹窗里要边输入边提示，用错误码反而不方便。
+     */
+    @PostMapping("/flows/schedule/preview")
+    Object previewSchedule(@RequestBody ScheduleInput input) {
+        return schedules.preview(input.type(), input.cron(), input.intervalSeconds());
+    }
+
+    /** 调度弹窗的「常用预设」，全团队共享；保存需要 ADMIN。 */
+    @GetMapping("/flows/schedule/presets")
+    Object schedulePresets() {
+        return presets.list();
+    }
+
+    public record PresetInput(List<SchedulePresetService.Preset> presets) {
+    }
+
+    @PutMapping("/flows/schedule/presets")
+    Object saveSchedulePresets(@RequestBody PresetInput input) {
+        return presets.save(input == null ? null : input.presets());
     }
 
     @PostMapping("/flows/{id}/runs")
@@ -252,6 +322,14 @@ public class DevFlowController {
         item.put("updatedAt", flow.updatedAt());
         item.put("nodeCount", flows.parseGraph(flow.graphJson()).nodes().size());
         item.put("folderId", flow.folderId());
+        // 列表要展示「每 5 分钟 / 下次 …」，所以摘要也带上调度
+        item.put("scheduleEnabled", flow.scheduleEnabled());
+        item.put("scheduleType", flow.scheduleType());
+        item.put("scheduleCron", flow.scheduleCron());
+        item.put("scheduleIntervalSeconds", flow.scheduleIntervalSeconds());
+        item.put("nextRunAt", flow.scheduleNextRunAt());
+        item.put("schedulePendingAt", flow.schedulePendingAt());
+        item.put("scheduleError", flow.scheduleError());
         return item;
     }
 

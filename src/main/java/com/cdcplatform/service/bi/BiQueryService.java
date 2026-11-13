@@ -38,7 +38,18 @@ import java.util.List;
 @Service
 public class BiQueryService {
 
-    public record Result(List<String> columns, List<List<Object>> rows, boolean truncated, long elapsedMs) {
+    /**
+     * 取数结果。
+     *
+     * <p>{@code total} / {@code offset} / {@code hasMore} 只对分页取数有意义；
+     * 一次取完时给 -1 / 0 / false，前端据此决定分页条画不画。
+     */
+    public record Result(List<String> columns, List<List<Object>> rows, boolean truncated, long elapsedMs,
+                         long total, long offset, boolean hasMore) {
+
+        static Result plain(List<String> columns, List<List<Object>> rows, boolean truncated, long elapsedMs) {
+            return new Result(columns, rows, truncated, elapsedMs, -1, 0, false);
+        }
     }
 
     /** 一列的候选值：筛选的可选项、自定义排序的排序项都来自这里。 */
@@ -95,17 +106,89 @@ public class BiQueryService {
                             truncated = true;
                             break;
                         }
-                        List<Object> row = new ArrayList<>(width);
-                        for (int i = 1; i <= width; i++) {
-                            row.add(rs.getObject(i));
-                        }
-                        rows.add(row);
+                        rows.add(readRow(rs, width));
                     }
-                    return new Result(plan.labels(), rows, truncated, System.currentTimeMillis() - started);
+                    return Result.plain(plan.labels(), rows, truncated, System.currentTimeMillis() - started);
                 }
             }
         } catch (SQLException e) {
             throw new IllegalStateException("查询失败：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 分页取一页：数据表卡片翻页用。
+     *
+     * <p>行和总数在**同一条连接**上算。总数查不出来时（大表上 {@code COUNT(*)} 超时是常事）
+     * 只把 total 置成 -1，行照样返回——分页条会退化成「上一页 / 下一页」，
+     * 而不是整张表打不开。
+     */
+    public Result queryPage(long datasetId, CardConfig config, long offset, int pageSize) {
+        long started = System.currentTimeMillis();
+        Dataset dataset = datasets.dataset(datasetId);
+        BiQueryBuilder.Source source = builder.withComputed(source(dataset),
+                config == null ? null : config.computed());
+        var plan = builder.buildPage(source, config, pageSize, offset);
+        try (Connection connection = open(source, dataset)) {
+            // 只读要在建 statement 之前设置：有些驱动一旦开始执行就不再接受
+            connection.setReadOnly(!source.isStorage());
+            long total = total(connection, source, config);
+            try (PreparedStatement statement = connection.prepareStatement(plan.sql())) {
+                statement.setQueryTimeout(props.getQueryTimeoutSeconds());
+                statement.setFetchSize(200);
+                statement.setMaxRows(plan.limit() + 1);
+                bind(statement, plan.params());
+                try (ResultSet rs = statement.executeQuery()) {
+                    int width = plan.labels().size();
+                    List<List<Object>> rows = new ArrayList<>();
+                    boolean hasMore = false;
+                    while (rs.next()) {
+                        if (rows.size() >= plan.limit()) {
+                            hasMore = true;
+                            break;
+                        }
+                        rows.add(readRow(rs, width));
+                    }
+                    return new Result(plan.labels(), rows, false, System.currentTimeMillis() - started,
+                            total, Math.max(0, offset), hasMore);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("查询失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 结果总行数：与取数同一条 SQL 主体，有汇总时数的是分组数。算不出来就返回 -1。 */
+    private long total(Connection connection, BiQueryBuilder.Source source, CardConfig config) {
+        // 没有维度的汇总结果只有一行，不用再查一次库
+        if (config != null && config.dimensions().isEmpty() && !config.metrics().isEmpty()) {
+            return 1;
+        }
+        try {
+            var plan = builder.countResult(source, config);
+            try (PreparedStatement statement = connection.prepareStatement(plan.sql())) {
+                statement.setQueryTimeout(props.getQueryTimeoutSeconds());
+                bind(statement, plan.params());
+                try (ResultSet rs = statement.executeQuery()) {
+                    return rs.next() ? rs.getLong(1) : 0;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            return -1;
+        }
+    }
+
+    private static List<Object> readRow(ResultSet rs, int width) throws SQLException {
+        List<Object> row = new ArrayList<>(width);
+        for (int i = 1; i <= width; i++) {
+            row.add(rs.getObject(i));
+        }
+        return row;
+    }
+
+    private static void bind(PreparedStatement statement, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            statement.setObject(i + 1, params.get(i));
         }
     }
 

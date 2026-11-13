@@ -43,47 +43,72 @@ public class BiDashboardRepository {
 
     // ------------------------------------------------------------ dashboards
 
+    /** 列表与统计共用的过滤条件：SQL 片段 + 具名参数。 */
+    private record Filter(String where, Map<String, Object> params) {
+    }
+
     /**
      * @param publishedOnly 非管理员只能看到已发布的看板，由调用方按角色决定
      * @param folderIds     只看这些文件夹（调用方负责把子树 id 算进来）；null/空表示不按文件夹过滤
      * @param rootOnly      只看根目录（folder_id IS NULL）
      */
-    public List<BiDashboard> dashboards(String q, String status, boolean publishedOnly,
-                                        List<Long> folderIds, boolean rootOnly) {
-        var sql = new StringBuilder(SELECT_DASHBOARD + " WHERE 1=1");
+    private Filter filter(String q, String status, boolean publishedOnly,
+                          List<Long> folderIds, boolean rootOnly) {
+        StringBuilder where = new StringBuilder();
+        Map<String, Object> params = new LinkedHashMap<>();
         if (q != null && !q.isBlank()) {
-            sql.append(" AND LOWER(d.name) LIKE :like");
+            where.append(" AND LOWER(d.name) LIKE :like");
+            params.put("like", "%" + q.trim().toLowerCase(Locale.ROOT) + "%");
         }
         if (status != null && !status.isBlank()) {
-            sql.append(" AND d.status = :status");
+            where.append(" AND d.status = :status");
+            params.put("status", status.trim().toUpperCase(Locale.ROOT));
         }
         if (publishedOnly) {
-            sql.append(" AND d.status = 'PUBLISHED'");
+            where.append(" AND d.status = 'PUBLISHED'");
         }
         if (rootOnly) {
-            sql.append(" AND d.folder_id IS NULL");
+            where.append(" AND d.folder_id IS NULL");
         } else if (folderIds != null && !folderIds.isEmpty()) {
             // 显式占位符：JdbcClient 对集合参数的展开依赖版本，写死更稳
-            sql.append(" AND d.folder_id IN (");
+            where.append(" AND d.folder_id IN (");
             for (int i = 0; i < folderIds.size(); i++) {
-                sql.append(i > 0 ? ", :f" : ":f").append(i);
+                where.append(i > 0 ? ", :f" : ":f").append(i);
+                params.put("f" + i, folderIds.get(i));
             }
-            sql.append(')');
+            where.append(')');
         }
-        sql.append(" ORDER BY d.updated_at DESC, d.id DESC");
-        var spec = jdbc.sql(sql.toString());
-        if (q != null && !q.isBlank()) {
-            spec = spec.param("like", "%" + q.trim().toLowerCase(Locale.ROOT) + "%");
+        return new Filter(where.toString(), params);
+    }
+
+    private org.springframework.jdbc.core.simple.JdbcClient.StatementSpec bind(
+            org.springframework.jdbc.core.simple.JdbcClient.StatementSpec spec, Map<String, Object> params) {
+        for (var entry : params.entrySet()) {
+            spec = spec.param(entry.getKey(), entry.getValue());
         }
-        if (status != null && !status.isBlank()) {
-            spec = spec.param("status", status.trim().toUpperCase(Locale.ROOT));
-        }
-        if (!rootOnly && folderIds != null) {
-            for (int i = 0; i < folderIds.size(); i++) {
-                spec = spec.param("f" + i, folderIds.get(i));
-            }
-        }
+        return spec;
+    }
+
+    public List<BiDashboard> dashboards(String q, String status, boolean publishedOnly,
+                                        List<Long> folderIds, boolean rootOnly) {
+        Filter filter = filter(q, status, publishedOnly, folderIds, rootOnly);
+        var spec = bind(jdbc.sql(SELECT_DASHBOARD + " WHERE 1=1" + filter.where()
+                + " ORDER BY d.updated_at DESC, d.id DESC"), filter.params());
         return spec.query((rs, n) -> readDashboard(rs)).list();
+    }
+
+    /** 页签计数：目录与关键字同列表口径，不含状态筛选。 */
+    public Map<String, Long> countByStatus(String q, boolean publishedOnly,
+                                           List<Long> folderIds, boolean rootOnly) {
+        Filter filter = filter(q, null, publishedOnly, folderIds, rootOnly);
+        var spec = bind(jdbc.sql("SELECT d.status, COUNT(*) AS total FROM bi_dashboard d WHERE 1=1"
+                + filter.where() + " GROUP BY d.status"), filter.params());
+        Map<String, Long> counts = new LinkedHashMap<>();
+        spec.query((rs, n) -> {
+            counts.put(rs.getString("status"), rs.getLong("total"));
+            return null;
+        }).list();
+        return counts;
     }
 
     /** 最近发布：按发布时间倒序，只取前 N 个。 */
@@ -240,6 +265,43 @@ public class BiDashboardRepository {
                 .query((rs, n) -> readCard(rs)).list();
     }
 
+    // ------------------------------------------------------- published snapshot
+
+    /** 发布时冻结的内容：卡片 + 看板筛选器。只读页只看这一份，草稿怎么改都不影响它。 */
+    public record PublishedContent(List<BiCard> cards, List<Map<String, Object>> filters) {
+    }
+
+    public void savePublished(long dashboardId, List<BiCard> cards, List<Map<String, Object>> filters) {
+        ObjectNode node = json.createObjectNode();
+        node.set("cards", json.valueToTree(cards == null ? List.of() : cards));
+        node.set("filters", json.valueToTree(filters == null ? List.of() : filters));
+        jdbc.sql("UPDATE bi_dashboard SET published_json = :raw WHERE id = :id")
+                .param("raw", node.toString()).param("id", dashboardId).update();
+    }
+
+    /**
+     * 上次发布时冻结的内容。
+     *
+     * <p>返回 null 表示没发布过或快照损坏（老数据没有这一列的内容），调用方回退到草稿。
+     */
+    public PublishedContent published(long dashboardId) {
+        String raw = jdbc.sql("SELECT published_json FROM bi_dashboard WHERE id = :id")
+                .param("id", dashboardId).query(String.class).list().stream()
+                .filter(value -> value != null).findFirst().orElse(null);
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            JsonNode node = json.readTree(raw);
+            if (node == null || !node.has("cards")) return null;
+            List<BiCard> cards = json.convertValue(node.get("cards"), new TypeReference<List<BiCard>>() { });
+            List<Map<String, Object>> filters = node.has("filters")
+                    ? json.convertValue(node.get("filters"), new TypeReference<List<Map<String, Object>>>() { })
+                    : List.of();
+            return new PublishedContent(cards, filters);
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     /** 整看板覆盖保存：删光重插。调用方负责先校验、再调用，并自行开事务。 */
     public List<BiCard> replaceCards(long dashboardId, List<BiCard> cards) {
         jdbc.sql("DELETE FROM bi_dashboard_card WHERE dashboard_id = :id").param("id", dashboardId).update();
@@ -265,6 +327,45 @@ public class BiDashboardRepository {
                     card.x(), card.y(), card.w(), card.h(), card.config()));
         }
         return saved;
+    }
+
+    /**
+     * 把草稿恢复成发布快照。
+     *
+     * <p>卡片整批替换、筛选器覆盖；版本号 +1 让在别处开着的编辑器重新拉取。
+     * {@code updated_at} 对齐 {@code published_at}：恢复之后草稿就等于发布内容，
+     * 不该再显示「有改动」。
+     */
+    public void restoreDraft(long id, List<BiCard> cards, List<Map<String, Object>> filters) {
+        replaceCards(id, cards);
+        updateFilters(id, filters);
+        jdbc.sql("""
+                        UPDATE bi_dashboard
+                           SET version = version + 1,
+                               updated_at = COALESCE(published_at, CURRENT_TIMESTAMP)
+                         WHERE id = :id""")
+                .param("id", id).update();
+    }
+
+    /**
+     * 给「已发布但还没有快照」的老看板补一份快照。
+     *
+     * <p>快照是这次改动才有的：老数据 status=PUBLISHED 但 published_json 为空，
+     * 只读页只能退回草稿——那样一保存卡片就又「自动发布」了。启动时把当前内容冻结成基线，
+     * 之后的编辑才会老老实实留在草稿里。
+     *
+     * @return 补了几条
+     */
+    public int backfillPublished() {
+        List<Long> ids = jdbc.sql("SELECT id FROM bi_dashboard WHERE status = 'PUBLISHED' AND published_json IS NULL")
+                .query(Long.class).list();
+        int filled = 0;
+        for (Long id : ids) {
+            BiDashboard dashboard = dashboard(id);
+            savePublished(id, cards(id), dashboard.filters());
+            filled++;
+        }
+        return filled;
     }
 
     // ------------------------------------------------------------ internals
@@ -342,6 +443,27 @@ public class BiDashboardRepository {
                         .param("id", dashboard.get("id")).update();
             } catch (JsonProcessingException e) {
                 throw new IllegalStateException("看板筛选器无法解析，字段改名中止：" + e.getOriginalMessage(), e);
+            }
+        }
+
+        // 发布快照里也是同一批字段名：不同步的话，改名后已发布页上的图表会报「找不到字段」
+        var published = jdbc.sql("SELECT id, published_json FROM bi_dashboard WHERE published_json IS NOT NULL")
+                .query((rs, row) -> rawRow(rs.getLong("id"), rs.getString("published_json")))
+                .list();
+        for (Map<String, Object> dashboard : published) {
+            String raw = String.valueOf(dashboard.get("raw"));
+            if (raw.isBlank()) continue;
+            try {
+                JsonNode tree = json.readTree(raw);
+                if (tree == null) continue;
+                boolean changed = replaceRefs(tree.path("cards"), from, to);
+                changed |= renameFilterRefs(tree.path("filters"), datasetId, from, to);
+                if (!changed) continue;
+                jdbc.sql("UPDATE bi_dashboard SET published_json = :raw WHERE id = :id")
+                        .param("raw", json.writeValueAsString(tree))
+                        .param("id", dashboard.get("id")).update();
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("发布快照无法解析，字段改名中止：" + e.getOriginalMessage(), e);
             }
         }
     }

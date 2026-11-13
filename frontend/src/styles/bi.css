@@ -17,6 +17,18 @@
 .bi-editor-head .bi-name:hover { border-color: var(--border); }
 .bi-editor-head .bi-name:focus { outline: none; background: var(--card); }
 .bi-editor-head .bi-dirty { font-size: 11px; color: var(--warning-text); white-space: nowrap; flex-shrink: 0; }
+/* 撤销 / 恢复：贴着「未保存」放，右侧留一条分隔线与「删除/完成」分开 */
+.bi-history {
+  display: flex; align-items: center; gap: 2px; flex-shrink: 0;
+  padding-right: 10px; border-right: 1px solid var(--border);
+}
+.bi-history-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 8px; border: 0; border-radius: var(--radius-control);
+  background: transparent; color: var(--muted-fg); font-size: 12px; cursor: pointer;
+}
+.bi-history-btn:hover:not(:disabled) { background: var(--muted); color: var(--fg); }
+.bi-history-btn:disabled { opacity: .45; cursor: not-allowed; }
 .bi-editor-head .badge { flex-shrink: 0; }
 .bi-editor-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
@@ -272,6 +284,8 @@
   border-radius: 10px; background: var(--warning-bg); color: var(--warning-text);
   font-size: 10.5px; pointer-events: none;
 }
+/* 表格卡片底部分页条高约 35px：提示往上让开，别压在「跳至 __ 页」上 */
+.bi-card-truncated.is-above-pager { bottom: 42px; }
 .bi-card-empty {
   position: absolute; inset: auto 0 0 0; padding: 6px 10px; color: var(--muted-fg);
   font-size: 11px; text-align: center; pointer-events: none;
@@ -309,33 +323,82 @@
 }
 .bi-table-box { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .bi-table-wrap { flex: 1; min-height: 0; overflow: auto; }
-.bi-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+/* 表格沿用系统列表的观感：表头 muted、行间细线、竖线分隔、悬停高亮；尺寸走 --table-* 令牌 */
+.bi-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--table-font-size, 13.5px); }
 .bi-table th {
-  position: sticky; top: 0; z-index: 1; text-align: left; padding: 7px 12px;
-  background: var(--muted); color: var(--muted-fg); border-bottom: 1px solid var(--border);
-  font-size: 11.5px; font-weight: 600; letter-spacing: .01em; white-space: nowrap;
+  position: sticky; top: 0; z-index: 1; text-align: left;
+  height: var(--table-head-h, auto);
+  padding: var(--table-head-py, 9px) var(--table-cell-px, 12px);
+  background: var(--table-head-bg, var(--muted)); color: var(--table-head-fg, var(--muted-fg));
+  border-bottom: 1px solid var(--table-head-line, var(--border));
+  font-size: var(--table-head-font-size, 12px); font-weight: 600; letter-spacing: .02em; white-space: nowrap;
 }
+.bi-table th.is-num { text-align: right; }
 .bi-table td {
-  padding: 6px 12px; border-bottom: 1px solid var(--border-subtle);
+  height: var(--table-row-h, 42px); padding: 0 var(--table-cell-px, 12px);
+  border-bottom: 1px solid var(--table-line, var(--border-subtle));
+  font-size: var(--table-font-size, 13.5px);
   white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis;
+  vertical-align: middle;
 }
-/* 隔行底色按「数据行序号」算，不能用 nth-child：虚拟滚动会插占位行，奇偶会错位 */
-.bi-table tbody tr.bi-row.is-alt td { background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .bi-table tbody tr.bi-row:hover td { background: var(--brand-subtle); }
 .bi-table tbody tr.bi-row:last-child td { border-bottom: 0; }
+/* 自定义列宽：只能用 fixed 布局，auto 下 col 宽度只是建议值，长内容会把列撑回去 */
+.bi-table.has-fixed-cols { table-layout: fixed; }
+.bi-table.has-fixed-cols td { max-width: none; }
+.bi-th-label { display: block; overflow: hidden; text-overflow: ellipsis; }
+/* 表头右边缘的拖拽手柄：th 本身是 sticky（定位元素），这里绝对定位到它右侧 */
+.bi-col-resize {
+  position: absolute; top: 0; right: -3px; bottom: 0; width: 7px; z-index: 3;
+  cursor: col-resize; touch-action: none;
+}
+.bi-col-resize::after {
+  content: ''; position: absolute; top: 5px; bottom: 5px; left: 3px; width: 1px;
+  background: transparent; transition: background .12s;
+}
+.bi-col-resize:hover::after { background: var(--primary); }
+.bi-table-box.is-resizing { cursor: col-resize; user-select: none; }
+.bi-table-box.is-resizing .bi-col-resize::after { background: var(--primary); }
+/* 自动换行：只让文本折行，**不改列宽**。
+   不切 table-layout: fixed（那会把列压成等宽，把用户调好的列宽抹掉），
+   也不解除 td 的 max-width —— 列宽和不开换行时保持一致，只有行高随内容长。
+   行高保留一个下限（跟密度走），内容多了再往下长，即「刚好显示完整」的最小高度。 */
+.bi-table-box.is-wrap .bi-table td {
+  /* 用 break-word 而不是 anywhere：anywhere 会把「0011272709」这种长串也当成可断点，
+     列宽算到只有一个字符，编号被拆成两行。break-word 只在整词放不下时才断。 */
+  white-space: normal; overflow-wrap: break-word; word-break: normal;
+  height: var(--table-row-h, 34px);
+  padding-top: 6px; padding-bottom: 6px; line-height: 1.5;
+}
+/* 换行后表头也可能被挤，允许表头一起折 */
+.bi-table-box.is-wrap .bi-table th { white-space: normal; }
+.bi-table-note {
+  flex: 0 0 auto; padding: 5px 10px; border-top: 1px solid var(--border-subtle);
+  color: var(--muted-fg); font-size: 11px;
+}
 .bi-table .is-num { text-align: right; font-variant-numeric: tabular-nums; }
 .bi-table td.is-blank { color: var(--muted-fg); }
 /* 行序号列：窄一点、灰一点，不跟数据列抢注意力 */
 .bi-table .bi-th-index, .bi-table .bi-td-index {
   width: 44px; text-align: right; color: var(--muted-fg); font-variant-numeric: tabular-nums;
 }
+/* 空数据：占满卡片高度居中，而不是只剩一行表头 */
+.bi-table tbody tr.bi-row-empty td {
+  height: 120px; text-align: center; vertical-align: middle;
+  color: var(--muted-fg); font-size: 12px;
+}
+/* 只读的配置说明（例如分页时「最多显示行数」不生效） */
+.bi-hint-text { display: inline-flex; align-items: center; height: var(--control-height); color: var(--muted-fg); font-size: 12px; }
+/* 翻页请求进行中：分页条压暗一点，避免连点 */
+.bi-pager.is-loading { opacity: .55; }
+.bi-pager.is-loading .bi-pager-num, .bi-pager.is-loading .bi-pager-nav { cursor: progress; }
 /* 分页条：贴在卡片底部，只有开了分页才出现（总数 / 页码 / 每页条数 / 跳页） */
 .bi-pager {
-  flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 3px;
-  padding: 6px 10px; border-top: 1px solid var(--border-subtle);
+  flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
+  padding: 6px 12px; border-top: 1px solid var(--border-subtle);
   font-size: 11.5px; color: var(--muted-fg); background: var(--card);
 }
-.bi-pager-total { margin-right: auto; font-variant-numeric: tabular-nums; }
+.bi-pager-total { margin-right: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bi-pager-nav, .bi-pager-num {
   display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 4px;
   border: 1px solid transparent; border-radius: 4px; background: transparent;
@@ -345,14 +408,17 @@
 .bi-pager-num:hover, .bi-pager-nav:not(:disabled):hover { background: var(--muted); }
 .bi-pager-num.is-active { border-color: var(--primary); color: var(--primary); font-weight: 600; }
 .bi-pager-gap { padding: 0 2px; color: var(--muted-fg); letter-spacing: .5px; }
-/* 每页行数：自绘下拉，尺寸压到和翻页按钮一样高 */
-.bi-pager-size { width: auto; min-width: 88px; margin-left: 6px; }
+/* 每页行数：固定宽度，否则自绘下拉在 flex 里会被挤成一条、和「跳至」叠在一起 */
+.bi-pager-size { flex: 0 0 auto; width: 94px; min-width: 94px; margin-left: 10px; }
 .bi-pager-size .select-trigger {
   height: 22px; min-height: 0; padding: 0 4px; gap: 2px;
   border-radius: 4px; font-size: 11.5px;
 }
 .bi-pager-size .select-trigger svg { width: 11px; height: 11px; }
-.bi-pager-jump { display: inline-flex; align-items: center; gap: 4px; margin-left: 2px; }
+.bi-pager-jump {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-left: 10px; white-space: nowrap;
+}
 .bi-pager-jump-input {
   width: 40px; height: 22px; min-height: 22px; padding: 0 4px; text-align: center;
   border: 1px solid var(--border); border-radius: 4px;
@@ -709,6 +775,26 @@
 .bi-toggle-row.bi-toggle-field { cursor: default; }
 .bi-page-size { width: 96px; }
 
+/* 表格属性分组：面板列只有 236px，折起来比一路平铺好找；展开态用一条竖线标出范围 */
+.bi-prop-group { border-bottom: 1px solid var(--border-subtle); }
+.bi-prop-group:last-child { border-bottom: 0; }
+.bi-prop-head {
+  display: flex; align-items: center; gap: 5px; width: 100%;
+  padding: 9px 0; border: 0; background: transparent; text-align: left;
+  font-size: 12px; font-weight: 600; color: var(--fg); cursor: pointer;
+}
+.bi-prop-head:hover { color: var(--primary); }
+.bi-prop-head:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: 4px; }
+.bi-prop-caret { color: var(--muted-fg); transition: transform .12s; flex: 0 0 auto; }
+.bi-prop-group.is-open .bi-prop-caret { transform: rotate(90deg); }
+.bi-prop-body { padding: 0 0 10px 17px; display: grid; gap: 6px; }
+/* 标签在上、控件在下：segmented 三个中文按钮横向塞不进 200px */
+.bi-prop-field { display: grid; gap: 5px; }
+.bi-prop-label { font-size: 12px; color: var(--fg); }
+.bi-prop-help { font-size: 11px; line-height: 1.5; color: var(--muted-fg); }
+.bi-prop-field .segmented { display: flex; width: 100%; }
+.bi-prop-field .segmented button { flex: 1; padding: 4px 0; text-align: center; font-size: 11.5px; }
+
 /* --------------------------------------------------- 卡片编辑器（四栏） */
 
 .bi-card-editor {
@@ -769,7 +855,18 @@
 /* 中间：预览 */
 .bi-ce-preview { display: flex; flex-direction: column; background: var(--background); }
 .bi-ce-preview-head { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; }
-.bi-ce-preview-head > span:first-child { font-size: 14px; font-weight: 600; }
+/* 卡片名称：平时看着就是标题，悬停出现细边框、点进去变蓝框，直接原地改名 */
+.bi-ce-preview-head .bi-ce-preview-title {
+  width: calc(100% + 14px); margin-left: -7px; padding: 3px 6px;
+  font: 600 14px/1.35 inherit; color: var(--fg); text-overflow: ellipsis;
+  background: transparent; border: 1px solid transparent; border-radius: 5px;
+}
+.bi-ce-preview-head .bi-ce-preview-title:hover { border-color: var(--border); background: var(--card); }
+.bi-ce-preview-head .bi-ce-preview-title:focus,
+.bi-ce-preview-head .bi-ce-preview-title:hover:focus {
+  outline: none; border-color: var(--primary); background: var(--card);
+  box-shadow: 0 0 0 2px var(--brand-subtle);
+}
 .bi-ce-preview-head .muted { font-size: 11px; }
 .bi-ce-preview-body {
   position: relative; flex: 1; min-height: 220px; display: flex; flex-direction: column;

@@ -5,6 +5,7 @@ import com.cdcplatform.model.Account;
 import com.cdcplatform.model.Types.Capability;
 import com.cdcplatform.model.dataset.Dataset;
 import com.cdcplatform.model.dataset.DatasetColumn;
+import com.cdcplatform.model.dataset.DatasetFolder;
 import com.cdcplatform.repository.BiDashboardRepository;
 import com.cdcplatform.repository.ConfigRepository;
 import com.cdcplatform.repository.DatasetRepository;
@@ -33,6 +34,10 @@ public class DatasetService {
                            boolean hasMore, boolean paged) {
     }
 
+    /** 新建直连数据集时的字段预览：字段（可改展示名）+ 前几行真实数据。 */
+    public record DbPreview(List<Map<String, Object>> columns, List<List<Object>> sampleRows) {
+    }
+
     private final DatasetRepository datasets;
     private final ConfigRepository configs;
     private final AccountAdapter adapter;
@@ -53,48 +58,213 @@ public class DatasetService {
         this.biDashboards = biDashboards;
     }
 
-    public List<Dataset> list(String q, String type) {
-        return datasets.datasets(q, type);
+    /** 目录范围：rootOnly = 根目录，ids = 某目录的子树，二者都为空表示全部。 */
+    private record Scope(List<Long> ids, boolean rootOnly) {
+    }
+
+    /**
+     * 目录范围与数据流一致：不传 folder（或传 root）只看根目录，归档进文件夹的不会混进来；
+     * 传 {@code all} 表示全部，数字表示该文件夹及其子树。
+     */
+    private Scope scope(String folder) {
+        String value = folder == null ? "" : folder.trim();
+        if ("all".equalsIgnoreCase(value)) {
+            return new Scope(null, false);
+        }
+        if (value.isEmpty() || "root".equalsIgnoreCase(value)) {
+            return new Scope(null, true);
+        }
+        return new Scope(subtree(Long.parseLong(value)), false);
+    }
+
+    public List<Dataset> list(String q, String type, String folder) {
+        Scope scope = scope(folder);
+        return datasets.datasets(q, type, scope.ids(), scope.rootOnly());
+    }
+
+    /** 顶部统计卡片：与列表同口径（目录 + 关键字），不受类型筛选影响。 */
+    public Map<String, Long> counts(String q, String folder) {
+        Scope scope = scope(folder);
+        Map<String, Long> byType = datasets.countByType(q, scope.ids(), scope.rootOnly());
+        long db = byType.getOrDefault("TABLE", 0L) + byType.getOrDefault("SQL", 0L);
+        long excel = byType.getOrDefault("EXCEL", 0L);
+        long extract = byType.getOrDefault("EXTRACT", 0L);
+        Map<String, Long> counts = new LinkedHashMap<>();
+        counts.put("all", db + excel + extract);
+        counts.put("DB", db);
+        counts.put("EXCEL", excel);
+        counts.put("EXTRACT", extract);
+        return counts;
+    }
+
+    // ------------------------------------------------------------- folders
+
+    public List<DatasetFolder> folders() {
+        return datasets.folders();
+    }
+
+    public long createFolder(String name, Long parentId) {
+        String trimmed = requireFolderName(name);
+        if (parentId != null) {
+            datasets.folder(parentId);
+        }
+        return datasets.createFolder(trimmed, parentId);
+    }
+
+    public void renameFolder(long id, String name) {
+        datasets.folder(id);
+        datasets.renameFolder(id, requireFolderName(name));
+    }
+
+    public void deleteFolder(long id) {
+        datasets.folder(id);
+        datasets.deleteFolder(id);
+    }
+
+    /** 移动数据集到文件夹；{@code folderId} 为 null 表示移回根目录。 */
+    public void move(long id, Long folderId) {
+        datasets.dataset(id);
+        if (folderId != null) {
+            datasets.folder(folderId);
+        }
+        datasets.moveToFolder(id, folderId);
+    }
+
+    private String requireFolderName(String name) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("请填写文件夹名称");
+        }
+        if (trimmed.length() > 120) {
+            throw new IllegalArgumentException("文件夹名称不能超过 120 个字符");
+        }
+        return trimmed;
+    }
+
+    /** 该文件夹及其所有子孙的 id；层级不深（同看板文件夹），直接广度遍历。 */
+    private List<Long> subtree(long root) {
+        List<DatasetFolder> all = datasets.folders();
+        if (all.stream().noneMatch(folder -> folder.id() == root)) {
+            throw new IllegalArgumentException("文件夹 " + root + " 不存在");
+        }
+        List<Long> ids = new ArrayList<>();
+        ids.add(root);
+        for (int i = 0; i < ids.size(); i++) {
+            long parent = ids.get(i);
+            for (DatasetFolder folder : all) {
+                if (folder.parentId() != null && folder.parentId() == parent && !ids.contains(folder.id())) {
+                    ids.add(folder.id());
+                }
+            }
+        }
+        return ids;
     }
 
     public Detail detail(long id) {
         return new Detail(datasets.dataset(id), datasets.columns(id), datasets.file(id), datasets.sheet(id));
     }
 
-    public long createTable(long accountId, String database, String table, String name, String description, String user) {
+    public long createTable(long accountId, String database, String table, String name, String description,
+                            Map<String, String> aliases, Long folderId, String user) {
         if (table == null || table.isBlank()) {
             throw new IllegalArgumentException("请选择数据表");
         }
         var source = source(accountId);
-        List<DatasetColumn> columns = new ArrayList<>();
-        int ordinal = 1;
-        for (var column : reader.describeTable(source, database, table)) {
-            columns.add(new DatasetColumn(ordinal++, column.label(), column.h2Type(), true));
-        }
-        if (columns.isEmpty()) {
-            throw new IllegalArgumentException("该表没有可用字段");
-        }
+        List<DatasetColumn> columns = describeColumns(reader.describeTable(source, database, table),
+                aliases, "该表没有可用字段");
         Dataset dataset = new Dataset(null, name, description, "TABLE", accountId, database, table, null,
-                null, null, 0, columns.size(), "READY", user, null, null);
+                null, null, 0, columns.size(), "READY", user, null, null, folderId);
         return datasets.create(dataset, columns);
     }
 
-    public long createSql(long accountId, String database, String sql, String name, String description, String user) {
+    public long createSql(long accountId, String database, String sql, String name, String description,
+                          Map<String, String> aliases, Long folderId, String user) {
         if (sql == null || sql.isBlank()) {
             throw new IllegalArgumentException("请填写查询 SQL");
         }
         var source = source(accountId);
-        List<DatasetColumn> columns = new ArrayList<>();
-        int ordinal = 1;
-        for (var column : reader.describeSql(source, database, sql)) {
-            columns.add(new DatasetColumn(ordinal++, column.label(), column.h2Type(), true));
-        }
-        if (columns.isEmpty()) {
-            throw new IllegalArgumentException("SQL 没有返回任何字段");
-        }
+        List<DatasetColumn> columns = describeColumns(reader.describeSql(source, database, sql),
+                aliases, "SQL 没有返回任何字段");
         Dataset dataset = new Dataset(null, name, description, "SQL", accountId, database, null, sql,
-                null, null, 0, columns.size(), "READY", user, null, null);
+                null, null, 0, columns.size(), "READY", user, null, null, folderId);
         return datasets.create(dataset, columns);
+    }
+
+    /**
+     * 新建直连数据集时的「配置数据」：字段（展示名可改）+ 前几行样例。
+     *
+     * <p>字段类型来自数据源，向导里只读；别名只写平台里展示用的那一列，不动数据库。
+     */
+    public DbPreview inspectDb(long accountId, String database, String type, String table, String sql) {
+        boolean query = "SQL".equalsIgnoreCase(type == null ? "" : type.trim());
+        if (!query && (table == null || table.isBlank())) {
+            throw new IllegalArgumentException("请选择数据表");
+        }
+        if (query && (sql == null || sql.isBlank())) {
+            throw new IllegalArgumentException("请填写查询 SQL");
+        }
+        var source = source(accountId);
+        List<DevTempTableStore.ColumnMeta> metas = query
+                ? reader.describeSql(source, database, sql)
+                : reader.describeTable(source, database, table);
+        if (metas.isEmpty()) {
+            throw new IllegalArgumentException(query ? "SQL 没有返回任何字段" : "该表没有可用字段");
+        }
+        var page = query
+                ? reader.pageSql(source, database, sql, 0, SAMPLE_ROWS)
+                : reader.pageTable(source, database, table, 0, SAMPLE_ROWS);
+        // 物理表才有字段注释（SQL 查询出来的列没有可读的注释来源）；
+        // 读不到注释不该把整个预览拖垮，退回空注释即可
+        Map<String, String> comments = query ? Map.of()
+                : commentsQuietly(source, database, table);
+        List<Map<String, Object>> columns = new ArrayList<>();
+        for (var meta : metas) {
+            Map<String, Object> column = new LinkedHashMap<>();
+            column.put("name", meta.label());
+            column.put("originalName", meta.label());
+            column.put("dataType", meta.h2Type());
+            column.put("comment", comments.getOrDefault(meta.label(), ""));
+            columns.add(column);
+        }
+        return new DbPreview(columns, page.rows());
+    }
+
+    private Map<String, String> commentsQuietly(com.cdcplatform.model.SourceConfig source,
+                                                String database, String table) {
+        try {
+            return reader.columnComments(source, database, table);
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    /** 向导里预览的样例行数：和本地文件保持一致。 */
+    private static final int SAMPLE_ROWS = 5;
+
+    /**
+     * 直连数据集的字段：名字可以改（别名），原始字段名与类型一律以数据源为准。
+     *
+     * <p>重名直接拒绝——卡片、筛选器都按字段名引用，重名后取数会指到错误的列上。
+     */
+    static List<DatasetColumn> describeColumns(List<DevTempTableStore.ColumnMeta> metas,
+                                               Map<String, String> aliases, String emptyMessage) {
+        if (metas.isEmpty()) {
+            throw new IllegalArgumentException(emptyMessage);
+        }
+        List<DatasetColumn> columns = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        int ordinal = 1;
+        for (var meta : metas) {
+            String original = meta.label();
+            String alias = aliases == null ? null : aliases.get(original);
+            String display = alias == null || alias.isBlank() ? original : alias.trim();
+            if (names.contains(display)) {
+                throw new IllegalArgumentException("字段名称不能重复：" + display);
+            }
+            names.add(display);
+            columns.add(new DatasetColumn(ordinal++, display, meta.h2Type(), true, original));
+        }
+        return columns;
     }
 
     /** 改名/描述随时可改；改数据源要先重新描述字段，被数据流引用时还要显式确认。 */
@@ -271,14 +441,15 @@ public class DatasetService {
         biDashboards.renameField(dataset.id(), column.name(), name);
     }
 
-    public long createExtract(String name, String description, String user) {
+    public long createExtract(String name, String description, Long folderId, String user) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("请填写数据集名称");
         }
         long id = datasets.nextId();
         String storageTable = props.getStorageSchema() + ".DS_" + id + "_0";
         Dataset dataset = new Dataset(id, name.trim(), description == null ? "" : description, "EXTRACT",
-                null, null, null, null, props.getStorageSchema(), storageTable, 0, 0, "READY", user, null, null);
+                null, null, null, null, props.getStorageSchema(), storageTable, 0, 0, "READY", user, null, null,
+                folderId);
         return datasets.create(dataset, List.of());
     }
 
@@ -287,15 +458,17 @@ public class DatasetService {
             return;
         }
         var source = source(dataset.accountId());
-        List<DatasetColumn> columns = new ArrayList<>();
-        int ordinal = 1;
         var described = "SQL".equals(dataset.datasetType())
                 ? reader.describeSql(source, dataset.databaseName(), dataset.sqlText())
                 : reader.describeTable(source, dataset.databaseName(), dataset.tableName());
-        for (var column : described) {
-            columns.add(new DatasetColumn(ordinal++, column.label(), column.h2Type(), true));
+        // 刷新只重新读字段，不能把已经改好的展示名和原始字段名冲掉
+        Map<String, String> aliases = new LinkedHashMap<>();
+        for (DatasetColumn column : datasets.columns(id)) {
+            String original = column.originalName() == null || column.originalName().isBlank()
+                    ? column.name() : column.originalName();
+            aliases.put(original, column.name());
         }
-        datasets.saveColumns(id, columns);
+        datasets.saveColumns(id, describeColumns(described, aliases, "该表没有可用字段"));
     }
 
     /** 详情页的数据明细：离线数据集按 ORD 分页，直连数据集也在数据源侧分页。 */
@@ -403,6 +576,7 @@ public class DatasetService {
         row.put("status", dataset.status());
         row.put("createdAt", dataset.createdAt());
         row.put("updatedAt", dataset.updatedAt());
+        row.put("folderId", dataset.folderId());
         return row;
     }
 }

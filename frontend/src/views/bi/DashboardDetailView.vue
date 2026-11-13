@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Pencil, RefreshCw } from 'lucide-vue-next'
-import { api } from '../../api'
+import { allDatasets, api } from '../../api'
 import { CdcMessage } from '../../components/ui/feedback'
 import { can } from '../../auth'
 import BiGrid from '../../components/bi/BiGrid.vue'
@@ -17,6 +17,8 @@ const dashboard = ref(null)
 const cards = ref([])
 const datasets = ref([])
 const dataMap = ref({})
+/** 某张卡正在翻页：只影响那一张，不整页刷新 */
+const loadingMap = ref({})
 const loading = ref(true)
 const refreshing = ref(false)
 const elapsed = ref(0)
@@ -43,11 +45,12 @@ async function load() {
   let ready = false
   try {
     const [detail, list] = await Promise.all([
-      api(`/bi/dashboards/${route.params.id}?track=1`),
-      api('/datasets?size=100')
+      // published=true：只读页看的是「上次发布时」的内容，编辑器里保存了没发布不会影响这里
+      api(`/bi/dashboards/${route.params.id}?track=1&published=true`),
+      allDatasets()
     ])
     dashboard.value = detail
-    datasets.value = list.items || []
+    datasets.value = list
     runtimeFilters.value = (detail.filters || []).map(normalizeFilter).filter(Boolean)
     cards.value = (detail.cards || []).map(card => ({ ...card, _k: `k${++seed}` }))
     // 和编辑页同一套规则：上方空着就往上补，两侧不动
@@ -73,11 +76,11 @@ function onFiltersChanged(next) {
 async function loadData() {
   refreshing.value = true
   try {
-    // POST 带上使用者当前的选择；不传就等于用看板里存的那份
-    const body = await api(`/bi/dashboards/${route.params.id}/data`, {
-      method: 'POST',
-      body: JSON.stringify({ filters: runtimeFilters.value })
-    })
+    // 筛选值走查询参数：GET 才能让只读角色用（非 GET 一律要求管理员）
+    const query = runtimeFilters.value.length
+      ? `&filters=${encodeURIComponent(JSON.stringify(runtimeFilters.value))}`
+      : ''
+    const body = await api(`/bi/dashboards/${route.params.id}/data?published=true${query}`)
     const byId = new Map((body.cards || []).map(item => [item.cardId, item]))
     const next = {}
     for (const card of cards.value) {
@@ -90,6 +93,45 @@ async function loadData() {
   } finally {
     refreshing.value = false
   }
+}
+
+/** 数据表卡片翻页：只重取这一张卡的一页，带上看板当前的筛选值。 */
+async function onCardPage(key, { offset, limit }) {
+  const card = cards.value.find(item => item._k === key)
+  if (!card?.id) return
+  loadingMap.value = { ...loadingMap.value, [key]: true }
+  try {
+    const filters = runtimeFilters.value.length
+      ? `&filters=${encodeURIComponent(JSON.stringify(runtimeFilters.value))}`
+      : ''
+    const body = await api(`/bi/dashboards/${route.params.id}/cards/${card.id}/rows`
+      + `?offset=${offset}&limit=${limit}&published=true${filters}`)
+    dataMap.value = { ...dataMap.value, [key]: body }
+  } catch (e) {
+    CdcMessage.error(e.message)
+  } finally {
+    const next = { ...loadingMap.value }
+    delete next[key]
+    loadingMap.value = next
+  }
+}
+
+/** 只读页不允许改卡片配置：改每页行数只在本次会话里生效（不发请求写库）。 */
+function onCardPageSize(key, size) {
+  const card = cards.value.find(item => item._k === key)
+  if (!card) return
+  card.config = { ...(card.config || {}), pageSize: size }
+  onCardPage(key, { offset: 0, limit: size })
+}
+
+/** 列宽同理：只改内存，刷新页面就回到发布时的样子（只有作者在编辑器里改才会存库）。 */
+function onCardColumnWidths(key, widths) {
+  const card = cards.value.find(item => item._k === key)
+  if (!card) return
+  const config = { ...(card.config || {}) }
+  if (Object.keys(widths || {}).length) config.columnWidths = widths
+  else delete config.columnWidths
+  card.config = config
 }
 
 function stamp(value) {
@@ -112,7 +154,7 @@ function stamp(value) {
         <p>{{ dashboard.description || '暂无描述' }}</p>
       </div>
       <div class="header-actions">
-        <span class="badge" :class="published ? 'success' : 'muted'">{{ published ? '已发布' : '草稿' }}</span>
+        <span class="badge" :class="published ? 'badge-success' : ''">{{ published ? '已发布' : '草稿' }}</span>
         <button class="console-btn" :disabled="refreshing" @click="loadData">
           <RefreshCw :size="14" :class="{ spin: refreshing }"/>刷新数据
         </button>
@@ -135,7 +177,8 @@ function stamp(value) {
     </div>
 
     <div v-else class="bi-view-stage">
-      <BiGrid :cards="cards" :data-map="dataMap" :editable="false"/>
+      <BiGrid :cards="cards" :data-map="dataMap" :loading-map="loadingMap" :editable="false"
+              @page="onCardPage" @page-size="onCardPageSize" @column-widths="onCardColumnWidths"/>
     </div>
 
     <div class="bi-list-meta" style="padding:0 2px">

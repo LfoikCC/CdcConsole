@@ -73,7 +73,7 @@ class DatasetExcelTest {
                         "金额".equals(column.name()) ? "开票金额" : column.name(), "VARCHAR", column.originalName()))
                 .toList();
         long id = importer.importSheet("发货开票计划", "手工录入", parsed.token(), "sales.xlsx",
-                0, 2, null, null, specs, "客户编码", "admin");
+                0, 2, null, null, specs, "客户编码", null, "admin");
 
         var columns = repository.columns(id);
         assertThat(columns).extracting(column -> column.name() + "/" + column.originalName())

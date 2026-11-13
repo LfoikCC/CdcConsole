@@ -234,17 +234,135 @@ public class BiQueryBuilder {
     public static final String NO_AGG = "NONE";
     // 候选值接口一次最多给 200 个，全选也不能被卡住，所以放到 500
     private static final int MAX_IN_VALUES = 500;
+    /** 一页最多多少行：分页条最大给到 200，这里留点余量，同时防止有人手改请求体拖垮库。 */
+    public static final int MAX_PAGE_SIZE = 500;
 
+    /**
+     * 一次取完（图表、指标卡用）。
+     *
+     * <p>{@code maxRows} 是服务端的兜底上限，和卡片自己的 {@code limit} 取小。
+     */
     public Plan build(Source source, CardConfig config, int maxRows) {
+        CardConfig safe = config == null ? CardConfig.of(List.of(), List.of()) : config;
+        Select core = select(source, safe);
+        List<Object> params = new ArrayList<>(core.whereParams());
+        StringBuilder sql = head(core);
+
+        String orderBy = orderByClause(safe, source, params);
+        if (orderBy != null) {
+            sql.append(" ORDER BY ").append(orderBy);
+        } else if (isSqlServer(source)) {
+            // OFFSET/FETCH 强制要求 ORDER BY，没配排序时补一个稳定的默认排序
+            sql.append(" ORDER BY ").append(safe.dimensions().isEmpty() ? "m0" : "c0");
+        }
+
+        int limit = Math.max(1, Math.min(safe.limit() == null ? 200 : safe.limit(), Math.max(1, maxRows)));
+        // 多取一行：执行层靠「还有没有下一行」判断结果是否被截断，SQL 侧直接写 n 就永远判不出来
+        int fetch = limit + 1;
+        sql.append(isSqlServer(source)
+                ? " OFFSET 0 ROWS FETCH NEXT " + fetch + " ROWS ONLY"
+                : " LIMIT " + fetch);
+
+        return new Plan(sql.toString(), params, core.labels(), limit);
+    }
+
+    /**
+     * 分页取一页：数据表卡片翻页用。
+     *
+     * <p>分页发生在**最终结果**上，不在源表上：有维度和汇总时 {@code LIMIT/OFFSET} 作用在
+     * {@code GROUP BY} 之后，所以翻页翻的是分组结果，不会退化成明细行、也不会把一组的数拆开。
+     */
+    public Plan buildPage(Source source, CardConfig config, int pageSize, long offset) {
+        CardConfig safe = config == null ? CardConfig.of(List.of(), List.of()) : config;
+        Select core = select(source, safe);
+        int size = Math.max(1, Math.min(pageSize, MAX_PAGE_SIZE));
+        long from = Math.max(0, offset);
+        List<Object> params = new ArrayList<>(core.whereParams());
+        StringBuilder sql = head(core);
+
+        String orderBy = orderByClause(safe, source, params);
+        sql.append(" ORDER BY ").append(stableOrder(orderBy, safe));
+
+        // 多取一行判断「还有没有下一页」：总数算不出来时，分页条要靠它决定下一页能不能点
+        int fetch = size + 1;
+        sql.append(isSqlServer(source)
+                ? " OFFSET " + from + " ROWS FETCH NEXT " + fetch + " ROWS ONLY"
+                : " LIMIT " + fetch + " OFFSET " + from);
+
+        return new Plan(sql.toString(), params, core.labels(), size);
+    }
+
+    /**
+     * 翻页用的排序：在卡片配置的排序后面补上确定性的 tie-breaker。
+     *
+     * <p>这是分页最容易踩的坑——只按「计数」「求和」排时，大量分组的值相同，
+     * 数据库对并列行不保证顺序，{@code LIMIT/OFFSET} 会在第 2 页把第 1 页的行再给一遍、
+     * 同时漏掉另一些行。表面上汇总数没变（并列行的值本来就一样），实际上有些分组
+     * 一次都没出现，有些出现了两次。
+     *
+     * <p>把维度（没有维度就用汇总列）整组追加到排序末尾：维度组合在一行结果里是唯一的，
+     * 加上去顺序就定死了。
+     */
+    private static String stableOrder(String primary, CardConfig config) {
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < config.dimensions().size(); i++) {
+            keys.add("c" + i);
+        }
+        for (int i = 0; i < config.metrics().size(); i++) {
+            keys.add("m" + i);
+        }
+        StringBuilder order = new StringBuilder(primary == null ? "" : primary);
+        for (String key : keys) {
+            // 主排序已经是这一列就不重复写
+            if (primary != null && primary.startsWith(key + " ")) {
+                continue;
+            }
+            order.append(order.length() == 0 ? "" : ", ").append(key);
+        }
+        return order.toString();
+    }
+
+    /**
+     * 同一份配置下的结果总行数：有汇总时是**分组数**，不是源表行数。
+     *
+     * <p>用子查询而不是 {@code COUNT(DISTINCT ...)}：维度可能有好几个，
+     * 而且带 GROUP BY 的口径与取数那条 SQL 完全一致，不会出现「总数和翻页对不上」。
+     */
+    public Plan countResult(Source source, CardConfig config) {
+        CardConfig safe = config == null ? CardConfig.of(List.of(), List.of()) : config;
+        Select core = select(source, safe);
+        // SELECT 1 + GROUP BY：临时结果里不带宽字段，比再拼一遍完整 SELECT 便宜
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) AS v FROM (SELECT 1 AS x FROM ")
+                .append(core.from());
+        if (core.where() != null) {
+            sql.append(" WHERE ").append(core.where());
+        }
+        if (core.grouped()) {
+            sql.append(" GROUP BY ").append(String.join(", ", core.groupBy()));
+        }
+        sql.append(") t");
+        return new Plan(sql.toString(), new ArrayList<>(core.whereParams()), List.of("总行数"), 1);
+    }
+
+    /**
+     * SELECT 主体：字段、分组、过滤、数据源。
+     *
+     * <p>取数、分页、计数三条路径都从这里出发，口径不可能跑偏——
+     * 分开拼最容易出的事故就是「总数按明细算、翻页按分组算」。
+     */
+    private record Select(List<String> columns, List<String> labels, List<String> groupBy,
+                          String where, List<Object> whereParams, String from, boolean grouped) {
+    }
+
+    private Select select(Source source, CardConfig safe) {
         if (source == null) {
             throw new IllegalArgumentException("卡片还没有选择数据集");
         }
-        CardConfig safe = config == null ? CardConfig.of(List.of(), List.of()) : config;
         if (safe.dimensions().isEmpty() && safe.metrics().isEmpty()) {
             throw new IllegalArgumentException("卡片还没有选择字段");
         }
 
-        List<String> select = new ArrayList<>();
+        List<String> columns = new ArrayList<>();
         List<String> labels = new ArrayList<>();
         List<String> groupBy = new ArrayList<>();
         for (int i = 0; i < safe.dimensions().size(); i++) {
@@ -253,7 +371,7 @@ public class BiQueryBuilder {
             requireGroupable(column);
             String alias = "c" + i;
             String expression = expr(source, column);
-            select.add(expression + " AS " + alias);
+            columns.add(expression + " AS " + alias);
             // GROUP BY 必须重复表达式：SQL Server 不接受按别名分组
             groupBy.add(expression);
             labels.add(blank(dimension.alias()) ? column.label() : dimension.alias().trim());
@@ -274,7 +392,7 @@ public class BiQueryBuilder {
                 if (inner == null) {
                     throw new IllegalArgumentException("无处理需要选择一个字段");
                 }
-                select.add(inner + " AS " + alias);
+                columns.add(inner + " AS " + alias);
                 // 有维度时它就是分组键，否则 SQL 直接报「列不在 GROUP BY 中」
                 if (!safe.dimensions().isEmpty()) {
                     groupBy.add(inner);
@@ -288,38 +406,27 @@ public class BiQueryBuilder {
             if (inner == null && !"COUNT".equals(function)) {
                 throw new IllegalArgumentException(function + " 需要选择一个字段");
             }
-            select.add(aggregate(function, inner) + " AS " + alias);
+            columns.add(aggregate(function, inner) + " AS " + alias);
             labels.add(blank(metric.alias()) ? labelOf(source, metric, function, inner == null) : metric.alias().trim());
         }
 
-        List<Object> params = new ArrayList<>();
-        String where = whereClause(source, safe.filters(), params);
+        List<Object> whereParams = new ArrayList<>();
+        String where = whereClause(source, safe.filters(), whereParams);
+        // 只有「既有维度又有汇总」才是聚合查询；只拖维度是明细表，只拖汇总是单行
+        boolean grouped = !groupBy.isEmpty() && !safe.metrics().isEmpty();
+        return new Select(columns, labels, groupBy, where, whereParams, fromClause(source), grouped);
+    }
 
-        StringBuilder sql = new StringBuilder("SELECT ").append(String.join(", ", select))
-                .append(" FROM ").append(fromClause(source));
-        if (where != null) {
-            sql.append(" WHERE ").append(where);
+    private StringBuilder head(Select core) {
+        StringBuilder sql = new StringBuilder("SELECT ").append(String.join(", ", core.columns()))
+                .append(" FROM ").append(core.from());
+        if (core.where() != null) {
+            sql.append(" WHERE ").append(core.where());
         }
-        if (!groupBy.isEmpty() && !safe.metrics().isEmpty()) {
-            sql.append(" GROUP BY ").append(String.join(", ", groupBy));
+        if (core.grouped()) {
+            sql.append(" GROUP BY ").append(String.join(", ", core.groupBy()));
         }
-
-        String orderBy = orderByClause(safe, source, params);
-        if (orderBy != null) {
-            sql.append(" ORDER BY ").append(orderBy);
-        } else if (isSqlServer(source)) {
-            // OFFSET/FETCH 强制要求 ORDER BY，没配排序时补一个稳定的默认排序
-            sql.append(" ORDER BY ").append(safe.dimensions().isEmpty() ? "m0" : "c0");
-        }
-
-        int limit = Math.max(1, Math.min(safe.limit() == null ? 200 : safe.limit(), Math.max(1, maxRows)));
-        // 多取一行：执行层靠「还有没有下一行」判断结果是否被截断，SQL 侧直接写 n 就永远判不出来
-        int fetch = limit + 1;
-        sql.append(isSqlServer(source)
-                ? " OFFSET 0 ROWS FETCH NEXT " + fetch + " ROWS ONLY"
-                : " LIMIT " + fetch);
-
-        return new Plan(sql.toString(), params, labels, limit);
+        return sql;
     }
 
     /** 数据集总行数：数据集元数据里对库表一直是 0，只能在编辑器里按需算一次。 */

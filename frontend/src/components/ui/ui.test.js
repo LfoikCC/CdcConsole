@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { h, Fragment } from 'vue'
-import { CdcSelect, CdcOption, CdcTable, CdcTableColumn, CdcModal, CdcButton, CdcPagination, CdcMenu } from './index'
+import { CdcSelect, CdcOption, CdcTable, CdcTableColumn, CdcModal, CdcButton, CdcPagination, CdcMenu, CdcFormItem } from './index'
 
 describe('native CDC controls', () => {
   it('keeps brand icons in selected controls and names in searchable options', async () => {
@@ -73,5 +73,28 @@ describe('native CDC controls', () => {
   it('keeps pagination disabled at the boundaries', () => {
     const wrapper = mount(CdcPagination, { props: { currentPage: 1, total: 1, pageSize: 20 } })
     expect(wrapper.findAll('button').every(button => button.element.disabled)).toBe(true)
+  })
+
+  it('hides functional explanations behind a question mark', async () => {
+    const item = mount(CdcFormItem, {
+      props: { label: '数据账户', required: true, help: '表清单来自账户上配置的数据库' },
+      slots: { default: () => h('input') },
+      global: { stubs: { teleport: true } }
+    })
+    // 说明不再占一整行灰字，而是标签后面的「?」
+    expect(item.text()).toBe('数据账户 *?')
+    const dot = item.find('.help-dot')
+    expect(dot.attributes('aria-label')).toBe('表清单来自账户上配置的数据库')
+
+    await dot.trigger('focus')
+    expect(item.find('[role=tooltip]').text()).toBe('表清单来自账户上配置的数据库')
+    await dot.trigger('blur')
+    expect(item.find('[role=tooltip]').exists()).toBe(false)
+    item.unmount()
+
+    // 没给 help 就不画问号
+    const plain = mount(CdcFormItem, { props: { label: '描述' }, slots: { default: () => h('input') } })
+    expect(plain.find('.help-dot').exists()).toBe(false)
+    plain.unmount()
   })
 })

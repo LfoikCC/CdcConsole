@@ -69,7 +69,7 @@ class DatasetColumnRenameTest {
                         "金额".equals(column.name()) ? "开票金额" : column.name(), "VARCHAR", column.originalName()))
                 .toList();
         return importer.importSheet("发货开票计划", "", parsed.token(), "sales.xlsx",
-                0, 1, null, null, specs, null, "admin");
+                0, 1, null, null, specs, null, null, "admin");
     }
 
     @Test

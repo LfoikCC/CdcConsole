@@ -1,7 +1,10 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, CirclePlus, Folder, FolderInput, LayoutDashboard, RefreshCw, Search } from 'lucide-vue-next'
+import {
+  ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CirclePlus, Folder, FolderInput,
+  LayoutDashboard, RefreshCw, Search
+} from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
 import { can } from '../../auth'
@@ -46,18 +49,12 @@ const subfolders = computed(() => folders.value.filter(item => (item.parentId ??
 
 const inOverview = computed(() => tab.value === 'overview' && !folderId.value && !q.value.trim())
 
-const filtered = computed(() => dashboards.value.filter(item => {
-  const matchStatus = (tab.value !== 'PUBLISHED' && tab.value !== 'DRAFT') || item.status === tab.value
-  const keyword = q.value.trim().toLowerCase()
-  const matchText = !keyword || (item.name || '').toLowerCase().includes(keyword)
-  return matchStatus && matchText
-}))
-
-const counts = computed(() => ({
-  all: dashboards.value.length,
-  published: dashboards.value.filter(item => item.status === 'PUBLISHED').length,
-  draft: dashboards.value.filter(item => item.status === 'DRAFT').length
-}))
+/** 列表走服务端分页与筛选：页签、搜索、目录都直接进查询，不再只筛已加载的那一页。 */
+const PAGE_SIZE = 24
+const page = ref(0)
+const total = ref(0)
+const counts = ref({ all: 0, published: 0, draft: 0 })
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
 /** 概览三块。草稿只有管理员能看到，普通用户连入口都不显示。 */
 const blocks = computed(() => [
@@ -90,33 +87,65 @@ const flatFolders = computed(() => {
 const folderName = id => folders.value.find(item => item.id === Number(id))?.name || ''
 
 onMounted(load)
-watch(() => route.query.folder, load)
+watch(() => route.query.folder, () => { page.value = 0; load() })
 // 进目录以后「概览」没意义了（最近发布是全局的），直接切到列表
 watch(folderId, value => { if (value && tab.value === 'overview') tab.value = 'all' })
-// 一搜索也要离开概览，否则搜索结果被三块列表挡住
-watch(q, value => { if (value.trim() && tab.value === 'overview') tab.value = 'all' })
+// 切页签要重新查：状态筛选在服务端
+watch(tab, () => { page.value = 0; load() })
+let searchTimer = null
+watch(q, value => {
+  // 一搜索也要离开概览，否则搜索结果被三块列表挡住
+  if (value.trim() && tab.value === 'overview') tab.value = 'all'
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => { page.value = 0; load() }, 250)
+})
 
 async function load() {
   loading.value = true
   try {
-    const list = `/bi/dashboards?size=100${folderId.value ? `&folder=${folderId.value}` : ''}`
-    const [page, tree, recent] = await Promise.all([
-      api(list),
+    const status = tab.value === 'PUBLISHED' || tab.value === 'DRAFT' ? tab.value : ''
+    const params = new URLSearchParams({ page: String(page.value), size: String(PAGE_SIZE) })
+    if (q.value.trim()) params.set('q', q.value.trim())
+    if (status) params.set('status', status)
+    if (folderId.value) params.set('folder', String(folderId.value))
+    const statsParams = new URLSearchParams()
+    if (q.value.trim()) statsParams.set('q', q.value.trim())
+    if (folderId.value) statsParams.set('folder', String(folderId.value))
+
+    const [list, tree, recent, stats] = await Promise.all([
+      api(`/bi/dashboards?${params}`),
       api('/bi/dashboard-folders'),
-      api('/bi/dashboards/overview')
+      api('/bi/dashboards/overview'),
+      api(`/bi/dashboards/summary${statsParams.size ? `?${statsParams}` : ''}`)
     ])
-    dashboards.value = page.items || []
+    dashboards.value = list.items || []
+    total.value = list.total || 0
     folders.value = Array.isArray(tree) ? tree : []
+    counts.value = { all: 0, published: 0, draft: 0, ...(stats || {}) }
     overview.value = {
       published: recent.published || [],
       viewed: recent.viewed || [],
       drafts: recent.drafts || []
+    }
+
+    // 删到当前页空了就退回最后一页
+    const last = Math.max(0, Math.ceil(total.value / PAGE_SIZE) - 1)
+    if (page.value > last) {
+      page.value = last
+      loading.value = false
+      await load()
     }
   } catch (e) {
     CdcMessage.error(e.message)
   } finally {
     loading.value = false
   }
+}
+
+function goPage(target) {
+  if (target < 0 || target >= pageCount.value || loading.value) return
+  page.value = target
+  load()
 }
 
 function go(id) {
@@ -189,19 +218,6 @@ function stamp(value) {
 </script>
 
 <template>
-  <header class="page-header">
-    <div>
-      <h1>{{ currentFolder ? currentFolder.name : '数据看板' }}</h1>
-      <p v-if="currentFolder">这个目录下的看板{{ subfolders.length ? `，以及 ${subfolders.length} 个子目录` : '' }}。</p>
-      <p v-else>用数据集里的字段拼出可视化卡片，发布后供全员查看。</p>
-    </div>
-    <div class="header-actions">
-      <button v-if="isAdmin" class="console-btn primary" @click="openCreate">
-        <CirclePlus :size="16"/>新建看板
-      </button>
-    </div>
-  </header>
-
   <!-- 目录层级 + 子目录快捷入口 -->
   <div class="bi-crumbs">
     <button class="bi-crumb" :class="{ 'is-current': !folderId }" @click="go(null)">全部看板</button>
@@ -231,6 +247,9 @@ function stamp(value) {
     <button class="console-btn" :disabled="loading" @click="load">
       <RefreshCw :size="14" :class="{ spin: loading }"/>刷新
     </button>
+    <button v-if="isAdmin" class="console-btn primary" @click="openCreate">
+      <CirclePlus :size="14"/>新建看板
+    </button>
   </div>
 
   <div v-if="loading && !dashboards.length" class="loading-line">加载中…</div>
@@ -251,7 +270,7 @@ function stamp(value) {
           <h4>
             <LayoutDashboard :size="13"/>
             <span class="bi-mini-name">{{ item.name }}</span>
-            <span class="badge" :class="item.status === 'PUBLISHED' ? 'success' : 'muted'">
+            <span class="badge" :class="item.status === 'PUBLISHED' ? 'badge-success' : ''">
               {{ item.status === 'PUBLISHED' ? '已发布' : '草稿' }}
             </span>
           </h4>
@@ -273,12 +292,12 @@ function stamp(value) {
 
   <!-- 列表：目录内 / 搜索 / 状态筛选 -->
   <section v-else class="panel">
-    <div v-if="filtered.length" class="bi-list-grid" style="padding:14px">
-      <article v-for="item in filtered" :key="item.id" class="bi-list-card">
+    <div v-if="dashboards.length" class="bi-list-grid" style="padding:14px">
+      <article v-for="item in dashboards" :key="item.id" class="bi-list-card">
         <h3>
           <LayoutDashboard :size="15"/>
           <RouterLink class="task-link" :to="`/bi/dashboards/${item.id}`">{{ item.name }}</RouterLink>
-          <span class="badge" :class="item.status === 'PUBLISHED' ? 'success' : 'muted'" style="margin-left:auto">
+          <span class="badge" :class="item.status === 'PUBLISHED' ? 'badge-success' : ''" style="margin-left:auto">
             {{ item.status === 'PUBLISHED' ? '已发布' : '草稿' }}
           </span>
         </h3>
@@ -303,6 +322,25 @@ function stamp(value) {
       <button v-if="isAdmin" class="console-btn primary" @click="openCreate">
         <CirclePlus :size="16"/>新建看板
       </button>
+    </div>
+
+    <div v-if="!inOverview" class="table-footer" style="padding:12px 14px">
+      <span class="muted">共 {{ total.toLocaleString('zh-CN') }} 个看板 · 每页 {{ PAGE_SIZE }} 个</span>
+      <div class="pager">
+        <button class="btn btn-sm" :disabled="page === 0 || loading" aria-label="第一页" @click="goPage(0)">
+          <ChevronsLeft :size="14"/>
+        </button>
+        <button class="btn btn-sm" :disabled="page === 0 || loading" aria-label="上一页" @click="goPage(page - 1)">
+          <ChevronLeft :size="14"/>
+        </button>
+        <span class="mono">{{ page + 1 }} / {{ pageCount }}</span>
+        <button class="btn btn-sm" :disabled="page + 1 >= pageCount || loading" aria-label="下一页" @click="goPage(page + 1)">
+          <ChevronRight :size="14"/>
+        </button>
+        <button class="btn btn-sm" :disabled="page + 1 >= pageCount || loading" aria-label="最后一页" @click="goPage(pageCount - 1)">
+          <ChevronsRight :size="14"/>
+        </button>
+      </div>
     </div>
   </section>
 

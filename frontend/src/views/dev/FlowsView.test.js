@@ -62,7 +62,44 @@ describe('FlowsView actions', () => {
     expect(wrapper.find('thead th:last-child').text()).toBe('操作')
     expect(wrapper.find('.row-actions a.btn').text()).toBe('详情')
     const buttons = await menuButtons()
-    expect(buttons.map(button => button.textContent.trim())).toEqual(['运行', '移动到文件夹', '编辑', '删除'])
+    expect(buttons.map(button => button.textContent.trim()))
+      .toEqual(['运行', '调度配置', '移动到文件夹', '编辑', '删除'])
+  })
+
+  it('shows the schedule column and opens the schedule dialog', async () => {
+    api.mockImplementation(async (path, options) => {
+      if (path === '/flows/summary') return { total: 1, running: 0, failed: 0, succeeded: 0 }
+      if (path === '/flows/schedule/preview') {
+        return { valid: true, timeZone: 'Asia/Shanghai', nextRunTimes: ['2026-11-12T02:00:00+08:00'] }
+      }
+      if (options?.method === 'PUT') return { enabled: true }
+      return {
+        items: [{
+          ...flow, scheduleType: 'CRON', scheduleCron: '0 0 2 * * *', scheduleEnabled: true,
+          nextRunAt: '2026-11-12T02:00:00+08:00', schedulePendingAt: null
+        }],
+        total: 1
+      }
+    })
+    await mountView()
+
+    // 列里把 cron 翻成人话，并显示下次运行时间
+    const cells = wrapper.findAll('.task-table tbody tr td').map(cell => cell.text())
+    expect(cells.some(text => text.includes('每天 02:00'))).toBe(true)
+    expect(cells.some(text => text.includes('2026-11-12 02:00:00'))).toBe(true)
+
+    const schedule = (await menuButtons()).find(button => button.textContent.trim() === '调度配置')
+    schedule.click()
+    await flushPromises()
+
+    const modal = document.querySelector('.overlay.show .modal')
+    expect(modal.querySelector('.modal-title').textContent).toContain('调度配置')
+    // 预览有 300ms 防抖，等它真正发出请求
+    await new Promise(resolve => setTimeout(resolve, 350))
+    await flushPromises()
+    // 打开即预览接下来 3 次（不等保存才发现表达式写错）
+    expect(api).toHaveBeenCalledWith('/flows/schedule/preview', expect.objectContaining({ method: 'POST' }))
+    expect(modal.textContent).toContain('2026-11-12 02:00:00')
   })
 
   it('deletes a flow after confirmation', async () => {
@@ -115,5 +152,18 @@ describe('FlowsView actions', () => {
     await flushPromises()
     expect(api.mock.calls.map(([path]) => String(path)).filter(path => path.startsWith('/flows?')).at(-1))
       .toContain('view=all')
+  })
+
+  it('searches every folder when searching from the root', async () => {
+    await mountView()
+    api.mockClear()
+
+    await wrapper.find('.search-box input').setValue('订单')
+    await new Promise(resolve => setTimeout(resolve, 320))
+    await flushPromises()
+
+    const requests = api.mock.calls.map(([path]) => String(path))
+    expect(requests.filter(path => path.startsWith('/flows?')).at(-1)).toContain('folder=all')
+    expect(requests).toContain('/flows/summary?folder=all')
   })
 })

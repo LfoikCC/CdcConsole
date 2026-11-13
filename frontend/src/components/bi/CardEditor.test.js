@@ -6,7 +6,8 @@ vi.mock('../../api', () => ({ api: vi.fn() }))
 vi.mock('../ui/feedback', () => ({ CdcMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }))
 vi.mock('../../chartStyle', () => ({
   createChart: () => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), getDom: () => null }),
-  chartStyle: () => ({ color: [], tooltip: {}, legend: {}, grid: {} }),
+  chartStyle: () => ({ color: [], tooltip: {}, legend: {}, grid: { left: 16, right: 16, top: 16, bottom: 16 } }),
+  GRID_BOTTOM_WITH_LEGEND: 32,
   chartAxis: () => ({})
 }))
 
@@ -642,8 +643,15 @@ describe('CardEditor 字段排序与上限', () => {
     await flushPromises()
 
     const rowFor = label => wrapper.findAll('.bi-toggle-row').find(row => row.text().includes(label))
-    expect(rowFor('表格分页')).toBeTruthy()
+    const openGroup = async name => {
+      const head = wrapper.findAll('.bi-prop-head').find(item => item.text().includes(name))
+      if (head.attributes('aria-expanded') !== 'true') await head.trigger('click')
+    }
+
+    // 「显示行序号」在默认展开的「基本格式」里，「表格分页」在「表格数据」里
     expect(rowFor('显示行序号')).toBeTruthy()
+    await openGroup('表格数据')
+    expect(rowFor('表格分页')).toBeTruthy()
 
     await rowFor('表格分页').trigger('click')
     expect(card.config.pagination).toBe(true)
@@ -652,6 +660,33 @@ describe('CardEditor 字段排序与上限', () => {
 
     await rowFor('显示行序号').trigger('click')
     expect(card.config.showRowIndex).toBe(true)
+  })
+
+  it('groups table options and stores the appearance ones', async () => {
+    const card = {
+      type: 'table', title: '明细', datasetId: 7,
+      config: { dimensions: [{ column: 'status' }], metrics: [], filters: [], limit: 100 }
+    }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    // 四个分组，默认只展开「基本格式」
+    const heads = wrapper.findAll('.bi-prop-head').map(item => item.text())
+    expect(heads).toEqual(['基本格式', '表头设置', '表格数据', '列设置'])
+
+    const rowFor = label => wrapper.findAll('.bi-toggle-row').find(row => row.text().includes(label))
+    // 行密度不再开放配置（默认紧凑），所以基本格式里没有这项
+    expect(wrapper.text()).not.toContain('行密度')
+
+    await rowFor('自动换行').trigger('click')
+    expect(card.config.wrap).toBe(true)
+
+    await rowFor('斑马纹').trigger('click')
+    expect(card.config.striped).toBe(true)
+
+    // 竖线默认开，点一下关掉
+    await rowFor('竖线分隔').trigger('click')
+    expect(card.config.gridLines).toBe(false)
   })
 
   it('clears the insertion slot once the pointer leaves the zone', async () => {
@@ -766,5 +801,33 @@ describe('CardEditor 可视化类型', () => {
 
     expect(card.type).toBe('scatter')
     expect(card.config.metrics).toHaveLength(2)
+  })
+
+  it('renames the card from the title above the preview', async () => {
+    const card = { type: 'bar', title: '按状态汇总', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    // 名称就在图上方，不再是顶部编辑器里那个输入框
+    const title = wrapper.find('.bi-ce-preview-title')
+    expect(title.element.value).toBe('按状态汇总')
+
+    await title.trigger('focus')
+    await title.setValue('按状态分布')
+    await title.trigger('blur')
+    expect(card.title).toBe('按状态分布')
+    expect(wrapper.emitted('change')).toBeTruthy()
+
+    // 空名不许落库：退回原名
+    await title.trigger('focus')
+    await title.setValue('   ')
+    await title.trigger('blur')
+    expect(card.title).toBe('按状态分布')
+
+    // Esc 还原
+    await title.trigger('focus')
+    await title.setValue('临时改的名字')
+    await title.trigger('keydown', { key: 'Escape' })
+    expect(card.title).toBe('按状态分布')
   })
 })

@@ -209,6 +209,34 @@ class DevGraphValidatorTest {
     }
 
     @Test
+    void validatesEveryCalculatedFieldInTheList() {
+        var graph = new DevGraph(
+                List.of(node("a", "DB_INPUT", inputConfig()),
+                        node("b", "OPERATOR", Map.of("operator", "CALCULATE", "fields", List.of(
+                                Map.of("name", "含税金额", "type", "DECIMAL(38,10)", "expr", "{amount} * 1.13"),
+                                Map.of("name", "含税金额", "type", "DOUBLE", "expr", "amount")))),
+                        node("c", "DB_OUTPUT", outputConfig())),
+                List.of(new DevEdge("a", "b"), new DevEdge("b", "c")));
+
+        var report = validator.validate(graph, true);
+
+        assertThat(report.valid()).isFalse();
+        assertThat(report.errors()).anyMatch(i -> "fields".equals(i.field()) && i.message().contains("重复"));
+    }
+
+    @Test
+    void rejectsCalculateWithoutAnyField() {
+        var graph = new DevGraph(
+                List.of(node("a", "DB_INPUT", inputConfig()),
+                        node("b", "OPERATOR", Map.of("operator", "CALCULATE", "fields", List.of())),
+                        node("c", "DB_OUTPUT", outputConfig())),
+                List.of(new DevEdge("a", "b"), new DevEdge("b", "c")));
+
+        assertThat(validator.validate(graph, true).errors())
+                .anyMatch(i -> "fields".equals(i.field()) && i.message().contains("至少需要一个计算字段"));
+    }
+
+    @Test
     void rejectsMergeColumnsWithSingleColumn() {
         var graph = new DevGraph(
                 List.of(node("a", "DB_INPUT", inputConfig()),
@@ -314,5 +342,70 @@ class DevGraphValidatorTest {
 
         assertThat(report.valid()).isFalse();
         assertThat(report.errors()).anyMatch(i -> "datasetId".equals(i.field()));
+    }
+
+    @Test
+    void acceptsAChainEndingWithASubFlow() {
+        // 只做「跑完接着跑 B」的链路流没有数据库输出节点，子任务就是它的终点
+        var graph = new DevGraph(
+                List.of(node("a", "DB_INPUT", inputConfig()),
+                        node("b", "SUB_FLOW", Map.of("flowId", 7))),
+                List.of(new DevEdge("a", "b")));
+
+        var report = validator.validate(graph, true);
+
+        assertThat(report.valid()).isTrue();
+        assertThat(report.order()).containsExactly("a", "b");
+    }
+
+    @Test
+    void requiresAFlowOnTheSubFlowNode() {
+        var graph = new DevGraph(
+                List.of(node("a", "DB_INPUT", inputConfig()),
+                        node("b", "SUB_FLOW", Map.of())),
+                List.of(new DevEdge("a", "b")));
+
+        assertThat(validator.validate(graph, true).errors())
+                .anyMatch(issue -> "b".equals(issue.nodeKey()) && issue.message().contains("子任务"));
+    }
+
+    @Test
+    void acceptsASubFlowWithoutUpstream() {
+        // 子任务内部就是一条完整的数据流：单独放一个节点也应当能跑
+        var graph = new DevGraph(
+                List.of(node("b", "SUB_FLOW", Map.of("flowId", 7))),
+                List.of());
+
+        var report = validator.validate(graph, true);
+
+        assertThat(report.valid()).isTrue();
+        assertThat(report.order()).containsExactly("b");
+    }
+
+    @Test
+    void rejectsSubFlowWithoutUpstreamFeedingANodeThatNeedsData() {
+        // 子任务本身不产出数据：接在它后面的数据集输出没有列可写，运行期必然失败
+        var graph = new DevGraph(
+                List.of(node("b", "SUB_FLOW", Map.of("flowId", 7)),
+                        node("c", "DATASET_OUTPUT", Map.of("datasetId", 2))),
+                List.of(new DevEdge("b", "c")));
+
+        assertThat(validator.validate(graph, true).errors())
+                .anyMatch(issue -> "c".equals(issue.nodeKey()) && "edge".equals(issue.field())
+                        && issue.message().contains("上游链路没有数据"));
+    }
+
+    @Test
+    void acceptsTwoSubFlowsChainedWithoutAnyDataSource() {
+        // 串调度链的典型写法：A 跑完接着跑 B，中间不需要数据源
+        var graph = new DevGraph(
+                List.of(node("a", "SUB_FLOW", Map.of("flowId", 7)),
+                        node("b", "SUB_FLOW", Map.of("flowId", 8))),
+                List.of(new DevEdge("a", "b")));
+
+        var report = validator.validate(graph, true);
+
+        assertThat(report.valid()).isTrue();
+        assertThat(report.order()).containsExactly("a", "b");
     }
 }

@@ -19,6 +19,28 @@ describe('BiDataTable', () => {
     expect(wrapper.find('.bi-row-pad').exists()).toBe(false)
   })
 
+  it('tidies ISO timestamps in cells', () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data: { columns: ['时间'], rows: [['2026-10-23T16:00:00.000+00:00'], ['2026-10-23 08:30']] } }
+    })
+
+    const cells = wrapper.findAll('tr.bi-row td').map(td => td.text())
+    expect(cells[0]).toBe('2026-10-23 16:00:00')
+    // 已经是人读格式的保持原样
+    expect(cells[1]).toBe('2026-10-23 08:30')
+  })
+
+  it('shows an empty hint instead of a bare header row', () => {
+    const wrapper = mount(BiDataTable, { props: { data: { columns: ['名称', '值'], rows: [] } } })
+
+    expect(wrapper.findAll('tr.bi-row')).toHaveLength(0)
+    const empty = wrapper.find('.bi-row-empty')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('暂无数据')
+    // 跨全部列，横跨整张表
+    expect(empty.find('td').attributes('colspan')).toBe('2')
+  })
+
   it('only renders one chunk of a huge result', () => {
     const wrapper = mount(BiDataTable, { props: { data: { columns: ['名称', '值'], rows: rowsOf(5000) } } })
 
@@ -33,8 +55,8 @@ describe('BiDataTable', () => {
   it('moves to the next chunk when scrolled down', async () => {
     const wrapper = mount(BiDataTable, { props: { data: { columns: ['名称', '值'], rows: rowsOf(5000) } } })
     const wrap = wrapper.find('.bi-table-wrap')
-    // 行高 30px：滚到第 101 行附近就该换第二批
-    wrap.element.scrollTop = 30 * 150
+    // 行高 42px（与 --table-row-h 同源）：滚到第 150 行附近就该换第二批
+    wrap.element.scrollTop = 42 * 150
     await wrap.trigger('scroll')
     await flushPromises()
 
@@ -50,10 +72,11 @@ describe('BiDataTable', () => {
     expect(wrapper.findAll('td').map(item => item.text())).toEqual(['—', '—'])
   })
 
-  it('pages the rows when pagination is on', async () => {
+  it('renders the page the server returned and asks for the next one', async () => {
+    // 后端分页：rows 已经是当前这一页，组件只负责渲染 + 抛 offset
     const wrapper = mount(BiDataTable, {
       props: {
-        data: { columns: ['名称', '值'], rows: rowsOf(320) },
+        data: { columns: ['名称', '值'], rows: rowsOf(50), total: 320, offset: 0, hasMore: true },
         options: { pagination: true, pageSize: 50 }
       }
     })
@@ -63,15 +86,15 @@ describe('BiDataTable', () => {
     expect(wrapper.text()).toContain('行0')
 
     await wrapper.find('.bi-pager [aria-label="下一页"]').trigger('click')
-    expect(wrapper.find('.bi-pager .bi-pager-num.is-active').text()).toBe('2')
-    expect(wrapper.text()).toContain('行50')
-    expect(wrapper.text()).not.toContain('行0 ')
+    // 不在本地翻页：把下一页的 offset 抛给上层重新取数
+    expect(wrapper.emitted('page')[0]).toEqual([{ offset: 50, limit: 50 }])
+    expect(wrapper.find('.bi-pager .bi-pager-num.is-active').text()).toBe('1')
   })
 
   it('changes the page size and jumps to a page from the pager', async () => {
     const wrapper = mount(BiDataTable, {
       props: {
-        data: { columns: ['名称', '值'], rows: rowsOf(320) },
+        data: { columns: ['名称', '值'], rows: rowsOf(50), total: 320, offset: 0, hasMore: true },
         options: { pagination: true, pageSize: 50 }
       }
     })
@@ -83,19 +106,19 @@ describe('BiDataTable', () => {
       .find(item => item.text().includes('100'))
     await option.trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('tr.bi-row')).toHaveLength(100)
     expect(wrapper.emitted('page-size')[0]).toEqual([100])
+    // 只抛 page-size：上层据此写回配置并重取第一页，再抛一次 page 会发两次重复请求
+    expect(wrapper.emitted('page')).toBeUndefined()
 
     await wrapper.find('.bi-pager-jump-input').setValue('3')
     await wrapper.find('.bi-pager-jump-input').trigger('keyup.enter')
-    expect(wrapper.find('.bi-pager .bi-pager-num.is-active').text()).toBe('3')
-    expect(wrapper.text()).toContain('行200')
+    expect(wrapper.emitted('page')[0]).toEqual([{ offset: 100, limit: 50 }])
   })
 
   it('collapses long page lists with an ellipsis', async () => {
     const wrapper = mount(BiDataTable, {
       props: {
-        data: { columns: ['名称'], rows: rowsOf(2000) },
+        data: { columns: ['名称'], rows: rowsOf(50), total: 2000, offset: 0 },
         options: { pagination: true, pageSize: 50 }
       }
     })
@@ -108,16 +131,33 @@ describe('BiDataTable', () => {
   it('numbers rows from the first row of the page', async () => {
     const wrapper = mount(BiDataTable, {
       props: {
-        data: { columns: ['名称'], rows: rowsOf(120) },
+        data: { columns: ['名称'], rows: rowsOf(50), total: 120, offset: 50 },
         options: { pagination: true, pageSize: 50, showRowIndex: true }
       }
     })
 
     expect(wrapper.findAll('th')[0].text()).toBe('#')
-    expect(wrapper.findAll('tr.bi-row')[0].findAll('td')[0].text()).toBe('1')
+    // 第二页从 51 开始数
+    expect(wrapper.findAll('tr.bi-row')[0].findAll('td')[0].text()).toBe('51')
+  })
+
+  it('falls back to prev/next when the total is unknown', async () => {
+    const wrapper = mount(BiDataTable, {
+      props: {
+        // total = -1：大表上 COUNT(*) 算不出来，服务端只告诉「还有没有下一页」
+        data: { columns: ['名称'], rows: rowsOf(50), total: -1, offset: 0, hasMore: true },
+        options: { pagination: true, pageSize: 50 }
+      }
+    })
+
+    expect(wrapper.find('.bi-pager').text()).toContain('第 1 页')
+    expect(wrapper.find('.bi-pager').text()).not.toContain('共')
+    // 页码只给当前页，不给一串假的
+    expect(wrapper.findAll('.bi-pager-num')).toHaveLength(1)
+    expect(wrapper.find('.bi-pager [aria-label="下一页"]').attributes('disabled')).toBeUndefined()
 
     await wrapper.find('.bi-pager [aria-label="下一页"]').trigger('click')
-    expect(wrapper.findAll('tr.bi-row')[0].findAll('td')[0].text()).toBe('51')
+    expect(wrapper.emitted('page')[0]).toEqual([{ offset: 50, limit: 50 }])
   })
 
   it('formats metric columns that have a data format', () => {
@@ -136,7 +176,7 @@ describe('BiDataTable', () => {
     expect(cells[1]).toBe('¥1,234.5')
   })
 
-  it('right-aligns numeric columns and stripes alternate rows', () => {
+  it('right-aligns numeric columns', () => {
     const wrapper = mount(BiDataTable, { props: { data: { columns: ['名称', '值'], rows: rowsOf(4) } } })
 
     const headers = wrapper.findAll('th')
@@ -146,8 +186,106 @@ describe('BiDataTable', () => {
     const rows = wrapper.findAll('tr.bi-row')
     expect(rows[0].findAll('td')[1].classes()).toContain('is-num')
     expect(rows[0].findAll('td')[0].classes()).not.toContain('is-num')
-    // 隔行底色按数据行序号算，第一行不能带
+    // 不用斑马纹：跟系统列表一致，靠行间细线和悬停高亮区分
+    expect(rows[1].classes()).not.toContain('is-alt')
+  })
+})
+
+describe('BiDataTable 外观配置', () => {
+  const data = { columns: ['名称', '值'], rows: rowsOf(6) }
+
+  it('按卡片配置切密度与竖线', () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data, options: { density: 'comfortable', gridLines: false } }
+    })
+
+    const box = wrapper.find('.bi-table-box')
+    expect(box.classes()).toContain('is-comfortable')
+    // 竖线关闭只换令牌，边框还在，不会引起列宽抖动
+    expect(box.classes()).toContain('is-flat')
+    expect(wrapper.find('.bi-table').exists()).toBe(true)
+    expect(box.attributes('style')).toContain('--table-row-h: 54px')
+  })
+
+  it('斑马纹按数据行序号算，跨页也连续', () => {
+    const wrapper = mount(BiDataTable, {
+      props: {
+        // offset 50：第二页第一行和第一页第一行一样不带斑马纹，翻页不会「跳色」
+        data: { ...data, offset: 50, total: 100 },
+        options: { striped: true, pagination: true, pageSize: 50 }
+      }
+    })
+
+    const rows = wrapper.findAll('tr.bi-row')
+    expect(wrapper.find('.bi-table-box').classes()).toContain('is-striped')
     expect(rows[0].classes()).not.toContain('is-alt')
     expect(rows[1].classes()).toContain('is-alt')
+  })
+
+  it('表头高度与底色写进内联令牌', () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data, options: { headerHeight: 40, headerTone: 'brand' } }
+    })
+
+    const style = wrapper.find('.bi-table-box').attributes('style')
+    expect(style).toContain('--table-head-h: 40px')
+    expect(style).toContain('--table-head-bg')
+  })
+})
+
+describe('BiDataTable 列宽与换行', () => {
+  const data = { columns: ['名称', '值', '备注'], rows: rowsOf(4) }
+
+  it('有自定义列宽时才切 fixed 布局，并按 colgroup 渲染', () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data, options: { columnWidths: { 名称: 220, 值: 90 } } }
+    })
+
+    const table = wrapper.find('table.bi-table')
+    expect(table.classes()).toContain('has-fixed-cols')
+    const cols = wrapper.findAll('colgroup col')
+    expect(cols).toHaveLength(3)
+    expect(cols[0].attributes('style')).toContain('width: 220px')
+    expect(cols[1].attributes('style')).toContain('width: 90px')
+    // 没设宽度的列不给 col 宽度，fixed 下由浏览器分配剩余空间
+    expect(cols[2].attributes('style')).toBeUndefined()
+  })
+
+  it('没有自定义列宽时保持 auto 布局', () => {
+    const wrapper = mount(BiDataTable, { props: { data, options: {} } })
+    expect(wrapper.find('table.bi-table').classes()).not.toContain('has-fixed-cols')
+  })
+
+  it('双击分隔线只清掉那一列，其余保留', async () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data, options: { columnWidths: { 名称: 220, 值: 90 } } }
+    })
+
+    // 最后一列不给手柄（右边没有可让的邻居）
+    const handles = wrapper.findAll('.bi-col-resize')
+    expect(handles).toHaveLength(2)
+
+    await handles[0].trigger('dblclick')
+    expect(wrapper.emitted('column-widths')[0]).toEqual([{ 值: 90 }])
+  })
+
+  it('自动换行时关掉虚拟滚动，行全部渲染', () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data: { columns: ['名称'], rows: rowsOf(200) }, options: { wrap: true } }
+    })
+
+    expect(wrapper.find('.bi-table-box').classes()).toContain('is-wrap')
+    // 不换行时 200 行只挂 100 行；换行后行高不定，不能虚拟滚动
+    expect(wrapper.findAll('tr.bi-row')).toHaveLength(200)
+    expect(wrapper.find('.bi-row-pad').exists()).toBe(false)
+  })
+
+  it('换行 + 不 pagination + 超量时截断并提示', () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data: { columns: ['名称'], rows: rowsOf(1200) }, options: { wrap: true } }
+    })
+
+    expect(wrapper.findAll('tr.bi-row')).toHaveLength(1000)
+    expect(wrapper.find('.bi-table-note').text()).toContain('表格分页')
   })
 })

@@ -8,7 +8,12 @@ const props = defineProps({
   modelValue: { type: Boolean, default: false },
   sql: { type: String, default: '' },
   sourceId: { type: [Number, String], default: null },
-  dbType: { type: String, default: 'MYSQL' }
+  dbType: { type: String, default: 'MYSQL' },
+  /**
+   * 自定义表清单加载器：数据集向导用的是「账户」而不是「数据连接」，id 不是同一套，
+   * 由调用方自己给一份 `() => [{ table }]`。不传则按 `/sources/{sourceId}/tables` 取。
+   */
+  tablesLoader: { type: Function, default: null }
 })
 const emit = defineEmits(['update:modelValue', 'confirm'])
 
@@ -54,10 +59,12 @@ watch(() => props.sourceId, () => { if (props.modelValue) loadTables() })
 
 async function loadTables() {
   tables.value = []
-  if (!props.sourceId) return
+  const loader = props.tablesLoader
+  if (!loader && !props.sourceId) return
   loadingTables.value = true
   try {
-    tables.value = await api(`/sources/${props.sourceId}/tables`) || []
+    const body = loader ? await loader() : await api(`/sources/${props.sourceId}/tables`)
+    tables.value = body || []
   } catch (e) {
     CdcMessage.error(e.message)
   } finally {
@@ -128,7 +135,7 @@ function syncScroll() { if (gutter.value) gutter.value.scrollTop = editor.value.
           <input v-model="tableQuery" placeholder="请输入"/>
         </div>
         <div class="pane-list">
-          <div v-if="!sourceId" class="pane-empty">请先选择数据账户</div>
+          <div v-if="!sourceId && !tablesLoader" class="pane-empty">请先选择数据账户</div>
           <div v-else-if="loadingTables" class="pane-empty">加载表清单…</div>
           <div v-else-if="!visibleTables.length" class="pane-empty">没有匹配的表</div>
           <button v-for="item in visibleTables" :key="(item.schema || '') + item.table" class="table-item" @click="useTable(item)">
@@ -181,9 +188,22 @@ function syncScroll() { if (gutter.value) gutter.value.scrollTop = editor.value.
 .editor-toolbar { display:flex; justify-content:flex-end; gap:6px; padding:0 10px 6px; }
 .tool { border:0; background:transparent; color:var(--muted-fg); font-size:11.5px; cursor:pointer; padding:3px 6px; border-radius:4px; }
 .tool:hover { background:var(--muted); color:var(--fg); }
-.editor-wrap { flex:1; display:flex; min-height:0; border-top:1px solid var(--border); }
+.editor-wrap { flex:1; display:flex; align-items:stretch; min-height:0; min-width:0; overflow:hidden; border-top:1px solid var(--border); background:var(--card); }
 .gutter { width:40px; margin:0; padding:10px 6px; overflow:hidden; text-align:right; color:var(--muted-fg); font:12px/1.7 var(--mono); background:var(--muted); user-select:none; }
 .gutter span { display:block; }
-.editor { flex:1; min-width:0; padding:10px 12px; border:0; outline:0; resize:none; background:var(--card); color:var(--fg); font:12.5px/1.7 var(--mono); tab-size:2; }
+/* 全局 input/textarea 规则给了 height:var(--control-height)（32px）和 min-height:60px，
+   不显式覆盖的话编辑区只有两行高，下面留一大片空白 */
+.editor {
+  flex:1; min-width:0; width:100%; height:100%; min-height:0;
+  padding:10px 12px; border:0; border-radius:0; outline:0; resize:none;
+  background:var(--card); color:var(--fg); font:12.5px/1.7 var(--mono); tab-size:2;
+}
 .editor-help { padding:6px 10px; border-top:1px solid var(--border); color:var(--muted-fg); font-size:11px; }
+/* 窗口窄时两栏固定宽会把编辑区挤成一条：按比例收窄函数/表目录，优先保证写 SQL 的地方够宽 */
+@media (max-width: 1100px) {
+  .sql-dialog { grid-template-columns:150px 190px minmax(0,1fr); gap:10px; }
+}
+@media (max-width: 860px) {
+  .sql-dialog { grid-template-columns:110px 150px minmax(0,1fr); gap:8px; }
+}
 </style>

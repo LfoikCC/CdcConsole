@@ -1,6 +1,7 @@
 import {
   ArrowUpDown, Calculator, Code2, Columns3, Combine, Copy, Database, DatabaseZap, Eraser, GitMerge,
-  Layers, ListFilter, Merge, Replace, Save, Sigma, SlidersHorizontal, SquareCode, Table2, TableProperties, Upload
+  Layers, ListFilter, Merge, Replace, Save, Sigma, SlidersHorizontal, SquareCode, Table2, TableProperties, Upload,
+  Workflow
 } from 'lucide-vue-next'
 
 export const OPERATOR_LABELS = {
@@ -45,10 +46,17 @@ export const TWO_INPUT_OPERATORS = ['UNION', 'JOIN']
 export const SOURCE_ONLY_TYPES = ['DB_INPUT', 'SQL_INPUT', 'DATASET_INPUT']
 /** 只有入口的落地节点：不能当作上游。 */
 export const SINK_ONLY_TYPES = ['DB_OUTPUT', 'DATASET_OUTPUT']
+/** 上游可选的数据源节点：子任务内部就是一条完整的流，接不接上游都能跑。 */
+export const OPTIONAL_INPUT_TYPES = ['SUB_FLOW']
 
 /** 这个节点能否接收上游连线。 */
 export function acceptsInput(node) {
   return !SOURCE_ONLY_TYPES.includes(node?.type)
+}
+
+/** 这个节点的上游是不是可选的（不接也能跑）。 */
+export function hasOptionalInput(node) {
+  return OPTIONAL_INPUT_TYPES.includes(node?.type)
 }
 
 /** 这个节点能否作为别的节点的上游。 */
@@ -74,7 +82,9 @@ export const OPERATOR_DEFAULTS = {
   SORT: () => ({ operator: 'SORT', keys: [] }),
   DEDUP: () => ({ operator: 'DEDUP', keys: [] }),
   AGGREGATE: () => ({ operator: 'AGGREGATE', groupBy: [], aggregates: [] }),
-  CALCULATE: () => ({ operator: 'CALCULATE', alias: '', expression: '', type: 'DECIMAL(38,10)' }),
+  // 计算列可以一次加多个字段：fields: [{ name, type, expr }]。
+  // 老配置是单列的 alias/expression/type，抽屉打开时会自动折成 fields 里的一条。
+  CALCULATE: () => ({ operator: 'CALCULATE', fields: [] }),
   REPLACE_VALUE: () => ({ operator: 'REPLACE_VALUE', rules: [] }),
   REPLACE_NULL: () => ({ operator: 'REPLACE_NULL', fills: [] }),
   MERGE_COLUMNS: () => ({
@@ -162,6 +172,22 @@ export const NODE_TYPES = {
     subtitle: config => (config.datasetId
       ? `数据集 #${config.datasetId} · ${MODE_LABELS[config.mode] || '覆盖'}`
       : '未选择数据集')
+  },
+  /**
+   * 子任务：就地执行另一条数据流。
+   *
+   * <p>它内部自带取数与落地，所以上游是可选的：画布上单独放一个「子任务」就是「跑 B」；
+   * 接了上游则先等上游跑完，并把上游数据透传给下游节点。
+   *
+   * <p>flowName 只是给人看的一层缓存（下拉里选完就记下来），真正的引用是 flowId；
+   * 被引用的流改了名字，这里显示的旧名不影响运行。
+   */
+  SUB_FLOW: {
+    label: '子任务',
+    icon: Workflow,
+    tone: 'chain',
+    defaults: () => ({ flowId: null, flowName: '' }),
+    subtitle: config => (config.flowName ? `子流程 · ${config.flowName}` : '未选择子流程')
   }
 }
 
@@ -192,7 +218,8 @@ export const PALETTE_GROUPS = [
       { type: 'DB_INPUT', label: NODE_TYPES.DB_INPUT.label, icon: Database, tone: 'src' },
       { type: 'DATASET_INPUT', label: NODE_TYPES.DATASET_INPUT.label, icon: Layers, tone: 'src' },
       { type: 'DB_OUTPUT', label: NODE_TYPES.DB_OUTPUT.label, icon: Upload, tone: 'sink' },
-      { type: 'DATASET_OUTPUT', label: NODE_TYPES.DATASET_OUTPUT.label, icon: Save, tone: 'sink' }
+      { type: 'DATASET_OUTPUT', label: NODE_TYPES.DATASET_OUTPUT.label, icon: Save, tone: 'sink' },
+      { type: 'SUB_FLOW', label: NODE_TYPES.SUB_FLOW.label, icon: Workflow, tone: 'chain' }
     ]
   },
   ...OPERATOR_GROUPS.map(group => ({

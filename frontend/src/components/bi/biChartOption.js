@@ -5,7 +5,7 @@
  * 主题相关的部分（配色、tooltip、坐标轴样式）全部来自 chartStyle/chartAxis，
  * 所以调用方必须在 draw() 里**现调**本函数，不能缓存结果——切主题时要重算。
  */
-import { chartAxis, chartStyle } from '../../chartStyle'
+import { GRID_BOTTOM_WITH_LEGEND, chartAxis, chartStyle } from '../../chartStyle'
 import { AXIS_TYPES, formatMetricValue, hasMetricFormat, metricFormat } from './biCards'
 
 const num = value => {
@@ -69,6 +69,8 @@ function axisOption(card, columns, rows, type) {
   const primary = metrics[0] || null
   const rightMetric = metrics.find(metric => metric.axis === 'right') || null
   const base = chartStyle()
+  const showLegend = config.showLegend === true
+  const showLabel = config.showLabel === true
   // 所有度量列的最大绝对值：轴刻度定单位时要用
   const axisMax = metrics.reduce((max, _, index) => rows.reduce(
     (inner, row) => Math.max(inner, Math.abs(Number(row[index + 1]) || 0)), max), 0)
@@ -84,6 +86,8 @@ function axisOption(card, columns, rows, type) {
     type: 'value',
     minInterval: 1,
     name: twoAxes ? primary?.alias || '' : '',
+    // 轴名贴着绘图区顶端（默认 15 的间距会把名字顶到卡片外面去）
+    nameGap: 8,
     // 轴刻度也按字段格式显示（千分位、前后缀），否则轴上和提示里的数字对不上
     axisLabel: { ...axisBase.axisLabel, formatter: axisValueFormatter(primary, axisMax) }
   }
@@ -100,13 +104,22 @@ function axisOption(card, columns, rows, type) {
     ...base,
     // 默认不画图例：图例会挤掉绘图区，而且颜色和分类在轴/提示里已经能看到。
     // 只有用户显式打开才显示——以前「多序列默认显示」，所以才会时有时无。
-    legend: config.showLegend === true ? { ...base.legend, show: true } : { show: false },
-    // 条形图的数值标签挂在柱子右侧，最长的柱子会把标签顶出绘图区，
-    // 右边多留一点，否则最后那根的数只显示一半
+    legend: showLegend ? { ...base.legend, show: true } : { show: false },
+    /**
+     * 四边一样宽（16px），只在真有内容要占地方时才单边加宽：
+     * - 图例：底边让到图例上方，否则图例会压住分类轴刻度；
+     * - 数据标签浮在最高的柱/点上方：上边加到 26；
+     * - 双轴的轴名贴在轴顶端：上边加到 36（nameGap 8 + 8px 内边距 + 文字高度）；
+     * - 条形图的数据标签挂在柱子右侧：右边留 76，否则最长的柱子会把数顶出绘图区。
+     * 这些以前是写死的 top:40 / bottom:64，图例没开时就是纯留白。
+     */
     grid: {
       ...base.grid,
-      right: horizontal ? 76 : (twoAxes ? 56 : base.grid.right),
-      ...(horizontal ? { bottom: 40 } : {})
+      // 双轴：轴名画在轴顶端，默认 nameGap 15 + 8px 内边距，要给足 36 才不至于被裁
+      top: twoAxes ? 36 : ((showLabel && !horizontal) ? 26 : base.grid.top),
+      // 条形图的数值轴在底部，最右那个刻度文字会以刻度为中心向外溢出半格
+      right: horizontal ? (showLabel ? 76 : 24) : base.grid.right,
+      bottom: showLegend ? GRID_BOTTOM_WITH_LEGEND : base.grid.bottom
     },
     // 条形图：提示框保留分类和系列值，去掉上面那行 x 轴数值——
     // 同一个数在下面已经显示过一次，头部再顶一行既重复又抢视线
@@ -149,11 +162,11 @@ function axisOption(card, columns, rows, type) {
         areaStyle: type === 'area' ? { opacity: 0.22 } : undefined,
         // 折线的数据标签挂在数据点上，showSymbol 关掉后 ECharts 连标签一起不画。
         // 所以只要开了数据标签就必须画点，不能为了「点太密」把它关掉。
-        showSymbol: kind === 'line' && (rows.length <= 12 || config.showLabel === true),
+        showSymbol: kind === 'line' && (rows.length <= 12 || showLabel),
         smooth: false,
         yAxisIndex: twoAxes ? (axes[index] ?? 0) : 0,
         label: {
-          show: config.showLabel === true,
+          show: showLabel,
           // 条形图是横着长的，标签挂「上面」会压在柱子上，要放右侧
           position: horizontal ? 'right' : 'top',
           fontSize: 11,
@@ -198,7 +211,8 @@ function shareOption(card, columns, rows, type) {
         left: '8%',
         right: '8%',
         top: 16,
-        bottom: 52,
+        // 底边只在图例打开时让位，否则那 36px 就是空的
+        bottom: config.showLegend === true ? 52 : 16,
         minSize: '18%',
         sort: 'descending',
         gap: 2,

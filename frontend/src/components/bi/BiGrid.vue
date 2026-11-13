@@ -13,7 +13,7 @@ const props = defineProps({
   loadingMap: { type: Object, default: () => ({}) }
 })
 
-const emit = defineEmits(['select', 'change', 'open'])
+const emit = defineEmits(['select', 'change', 'open', 'page', 'page-size', 'column-widths'])
 
 const stage = ref(null)
 const width = ref(0)
@@ -307,6 +307,9 @@ function styleOf(item) {
             @select="onSelect(item.key)"
             @drag-start="start($event, item.card, 'move')"
             @resize-start="(event, mode) => start(event, item.card, mode)"
+            @page="emit('page', item.key, $event)"
+            @page-size="emit('page-size', item.key, $event)"
+            @column-widths="emit('column-widths', item.key, $event)"
             @open="emit('open', item.key)"/>
   </div>
 </template>

@@ -49,7 +49,7 @@ class BiQueryServiceTest {
     DataSource dataSource;
 
     private long seedDataset() throws Exception {
-        long id = datasets.createExtract("销售明细", "", "admin");
+        long id = datasets.createExtract("销售明细", "", null, "admin");
         String table = repository.dataset(id).storageTable();
         store.create(table, List.of(
                 new ColumnMeta(1, "region", "VARCHAR"),
@@ -117,9 +117,107 @@ class BiQueryServiceTest {
         datasets.delete(id);
     }
 
+    /** 明细表（只拖维度）按页取：总数是源表行数，两页拼起来正好是全部行。 */
+    @Test
+    void pagesDetailRowsWithATotalFromTheServer() throws Exception {
+        long id = seedDataset();
+        CardConfig detail = CardConfig.of(List.of(new Dimension("region")), List.of());
+
+        var first = biQuery.queryPage(id, detail, 0, 2);
+        assertThat(first.rows()).hasSize(2);
+        assertThat(first.total()).isEqualTo(3);
+        assertThat(first.offset()).isZero();
+        assertThat(first.hasMore()).isTrue();
+
+        var second = biQuery.queryPage(id, detail, 2, 2);
+        assertThat(second.rows()).hasSize(1);
+        assertThat(second.total()).isEqualTo(3);
+        assertThat(second.hasMore()).isFalse();
+
+        // 翻页不能漏行也不能重复：两页合起来正好三行
+        assertThat(first.rows()).hasSize(2);
+        assertThat(second.rows()).hasSize(1);
+
+        datasets.delete(id);
+    }
+
+    /**
+     * 维度汇总（GROUP BY）翻页：分页发生在聚合之后。
+     *
+     * <p>这是最容易写错的地方——如果 LIMIT/OFFSET 加在源表上，第 2 页会把
+     * 「华东」的两条明细拆到两页里，汇总数就成了 120 和 100，而不是 220。
+     */
+    @Test
+    void pagesAggregatedResultsWithoutSplittingGroups() throws Exception {
+        long id = seedDataset();
+        CardConfig summary = new CardConfig(
+                List.of(new Dimension("region")),
+                List.of(new Metric("amount", "SUM", "销售额")),
+                List.of(),
+                new Sort("metric", 0, "desc"),
+                100);
+
+        var first = biQuery.queryPage(id, summary, 0, 1);
+        assertThat(first.total()).isEqualTo(2);          // 两个分组，不是三行明细
+        assertThat(first.rows()).hasSize(1);
+        assertThat(first.rows().get(0)).containsExactly("华东", new BigDecimal("220.0000000000"));
+        assertThat(first.hasMore()).isTrue();
+
+        var second = biQuery.queryPage(id, summary, 1, 1);
+        assertThat(second.rows()).hasSize(1);
+        assertThat(second.rows().get(0)).containsExactly("华北", new BigDecimal("80.0000000000"));
+        assertThat(second.hasMore()).isFalse();
+
+        datasets.delete(id);
+    }
+
+    /**
+     * 按「计数」排序时大量分组并列：翻页必须靠 tie-breaker 定序。
+     *
+     * <p>没有 tie-breaker 时数据库对并列行不保证顺序，逐页走下来会出现
+     * 「某个分组出现两次、另一个分组一次都没出现」——汇总表看着像少了数据。
+     */
+    @Test
+    void walksTiedGroupsWithoutRepeatingOrSkippingAny() throws Exception {
+        long id = datasets.createExtract("并列分组", "", null, "admin");
+        String table = repository.dataset(id).storageTable();
+        store.create(table, List.of(
+                new ColumnMeta(1, "region", "VARCHAR"),
+                new ColumnMeta(2, "amount", "DECIMAL(38,10)")));
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            // 三个分组各 2 行：按计数排时三者完全并列
+            statement.execute("INSERT INTO " + table + " (\"ORD\",\"C1\",\"C2\") VALUES "
+                    + "(1,'华东',10), (2,'华东',10), (3,'华北',10), (4,'华北',10),"
+                    + "(5,'华南',10), (6,'华南',10)");
+        }
+        CardConfig summary = new CardConfig(
+                List.of(new Dimension("region")),
+                List.of(new Metric("amount", "COUNT", "行数")),
+                List.of(), new Sort("metric", 0, "desc"), 100);
+
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        long offset = 0;
+        long total = -1;
+        while (true) {
+            var page = biQuery.queryPage(id, summary, offset, 1);
+            total = page.total();
+            assertThat(page.rows()).hasSize(1);
+            seen.add(String.valueOf(page.rows().get(0).get(0)));
+            if (!page.hasMore()) {
+                break;
+            }
+            offset += 1;
+        }
+
+        assertThat(total).isEqualTo(3);
+        assertThat(seen).containsExactlyInAnyOrder("华东", "华北", "华南");
+
+        datasets.delete(id);
+    }
+
     @Test
     void explainsWhenTheOfflineDatasetHasNoData() {
-        long id = datasets.createExtract("空数据集", "", "admin");
+        long id = datasets.createExtract("空数据集", "", null, "admin");
 
         assertThatThrownBy(() -> biQuery.query(id, CardConfig.of(
                 List.of(new Dimension("region")), List.of(new Metric("amount", "SUM", null)))))

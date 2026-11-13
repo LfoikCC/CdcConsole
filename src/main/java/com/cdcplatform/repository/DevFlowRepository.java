@@ -249,19 +249,62 @@ public class DevFlowRepository {
     // ------------------------------------------------------------ flow runs
 
     public long startRun(long flowId, int flowVersion, String actor, int nodeTotal, String graphSnapshot) {
+        return startRun(flowId, flowVersion, actor, nodeTotal, graphSnapshot, "MANUAL");
+    }
+
+    /** @param triggerType MANUAL / SCHEDULE，用来在运行记录里区分是谁触发的 */
+    public long startRun(long flowId, int flowVersion, String actor, int nodeTotal, String graphSnapshot,
+                         String triggerType) {
         long id = nextId();
         jdbc.sql("""
                         INSERT INTO dev_flow_run (id, flow_id, flow_version, status, trigger_type, actor,
                                                   node_total, graph_snapshot)
-                        VALUES (:id, :flow, :version, 'RUNNING', 'MANUAL', :actor, :nodes, :graph)
+                        VALUES (:id, :flow, :version, 'RUNNING', :trigger, :actor, :nodes, :graph)
                         """)
                 .param("id", id).param("flow", flowId).param("version", flowVersion)
+                .param("trigger", triggerType == null ? "MANUAL" : triggerType)
                 .param("actor", actor).param("nodes", nodeTotal).param("graph", graphSnapshot)
                 .update();
         jdbc.sql("UPDATE dev_flow SET status='ACTIVE', last_run_status='RUNNING', last_run_at=CURRENT_TIMESTAMP, "
                 + "updated_at=CURRENT_TIMESTAMP WHERE id=:id")
                 .param("id", flowId).update();
         return id;
+    }
+
+    /** 该数据流是否还有未结束的运行；用来给串行化兜底（进程内门闩丢了/多实例）。 */
+    public boolean hasRunningRun(long flowId) {
+        return jdbc.sql("SELECT COUNT(*) FROM dev_flow_run WHERE flow_id=:id AND status='RUNNING'")
+                .param("id", flowId).query(Long.class).single() > 0;
+    }
+
+    /**
+     * 把所有残留的 RUNNING 落成 CANCELED，返回处理条数。
+     *
+     * <p>进程重启后内存里的运行标志全丢了，这些记录不清理会永远显示「运行中」，
+     * 而且串行化的 RUNNING 预检会让这条数据流再也跑不起来。
+     */
+    public int cancelResidualRuns(String message) {
+        List<Long> flowIds = jdbc.sql("SELECT DISTINCT flow_id FROM dev_flow_run WHERE status='RUNNING'")
+                .query(Long.class).list();
+        if (flowIds.isEmpty()) {
+            return 0;
+        }
+        int changed = jdbc.sql("""
+                        UPDATE dev_flow_run
+                           SET status='CANCELED', ended_at=CURRENT_TIMESTAMP,
+                               message=:message, duration_ms=0
+                         WHERE status='RUNNING'
+                        """)
+                .param("message", truncate(message)).update();
+        for (Long flowId : flowIds) {
+            jdbc.sql("""
+                            UPDATE dev_flow
+                               SET last_run_status='CANCELED', updated_at=CURRENT_TIMESTAMP
+                             WHERE id=:id AND last_run_status='RUNNING'
+                            """)
+                    .param("id", flowId).update();
+        }
+        return changed;
     }
 
     public void finishRun(long runId, String status, long rowsWritten, String message, int succeeded, long durationMs) {
@@ -407,7 +450,15 @@ public class DevFlowRepository {
                     rs.getLong("last_run_rows"), rs.getString("created_by"),
                     rs.getObject("created_at", OffsetDateTime.class),
                     rs.getObject("updated_at", OffsetDateTime.class),
-                    rs.getObject("folder_id", Long.class));
+                    rs.getObject("folder_id", Long.class),
+                    rs.getString("schedule_type"), rs.getString("schedule_cron"),
+                    nullableLong(rs, "schedule_interval_seconds"),
+                    rs.getBoolean("schedule_enabled"),
+                    rs.getObject("schedule_next_run_at", OffsetDateTime.class),
+                    rs.getObject("schedule_pending_at", OffsetDateTime.class),
+                    rs.getLong("schedule_revision"),
+                    rs.getString("schedule_error"),
+                    rs.getObject("schedule_error_at", OffsetDateTime.class));
         } catch (SQLException e) {
             throw new IllegalStateException("读取数据流失败", e);
         }

@@ -14,12 +14,31 @@
   --row-hover:#f3f8fd; --radius-control:4px; --radius-card:8px; --control-height:32px;
   --success-text:#577f2b; --warning-text:#8a6a05; --danger-text:#c0393f; --info-text:#2c7cbe; --purple-text:#5b5bd6;
   --shadow-popover:0 8px 24px rgba(47,60,69,.12);
+  /* ---- 表格令牌：全站表格尺寸/配色的唯一来源 ----
+     行高、内边距、字号都从这里读；密度三档在 metabase-theme.css 里覆盖同名变量。
+     改这里就能一次改掉任务列表、数据集、告警和看板卡片的表格，不用挨个文件找。 */
+  --table-row-h:42px; --table-cell-py:10px; --table-cell-px:14px;
+  --table-font-size:13.5px; --table-head-py:9px; --table-head-font-size:12px;
+  --table-head-bg:#eff1f2; --table-head-fg:var(--muted-fg);
+  --table-head-line:var(--border);
+  --table-line:var(--border-subtle); --table-grid-line:var(--border);
+  --table-stripe-bg:color-mix(in srgb,var(--muted) 60%,var(--card));
+  --table-hover-bg:var(--row-hover);
+  /* 分页条：三套实现（.pager / .pagination / .bi-pager）共用同一几何 */
+  --pager-h:26px; --pager-font:12.5px; --pager-gap:6px;
 }
 [data-theme="dark"] {
   --purple:#a5a5f0; --success-bg:color-mix(in srgb,var(--success),transparent 85%); --warning-bg:color-mix(in srgb,var(--warning),transparent 85%); --danger-bg:color-mix(in srgb,var(--danger),transparent 85%); --info-bg:color-mix(in srgb,var(--info),transparent 85%); --purple-bg:color-mix(in srgb,var(--purple),transparent 85%);
   --text-tertiary:#7d8b93; --border-subtle:#23313a; --brand:#509ee2; --brand-subtle:#1b2c3a; --brand-subtle-hover:#22384a;
   --row-hover:#1b2c3a; --success-text:#9ec96b; --warning-text:#e8b921; --danger-text:#f08f93; --info-text:#7db9ea; --purple-text:#b3b3f4;
   --shadow-popover:0 8px 24px rgba(0,0,0,.5);
+  /* 深色下只有这几项需要分叉，其余靠令牌继承 */
+  /* 表头要比卡片亮一档，否则整张表糊成一块 */
+  --table-head-bg:#2a3a45; --table-head-fg:#aebbc2; --table-head-line:var(--border);
+  /* 竖线要比 --border 亮一档：#2b3a42 在深色卡片上几乎看不见 */
+  --table-grid-line:#33454f; --table-line:var(--border-subtle);
+  --table-stripe-bg:color-mix(in srgb,var(--muted) 55%,var(--card));
+  --table-hover-bg:var(--row-hover);
 }
 * { box-sizing:border-box; letter-spacing:0 !important; }
 html,body,#app { height:100%; margin:0; overflow:hidden; }
@@ -92,7 +111,18 @@ textarea { resize:vertical;min-height:60px; }
 .search-box { display:flex;width:220px; }.search-box input { background:var(--muted);border-color:transparent;height:32px; }.search-box button { display:none; }
 .summary-grid { display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap; }.summary-item { display:flex;align-items:center;gap:8px;padding:8px 14px;background:var(--card);border:1px solid var(--border);border-radius:8px;font-size:12.5px; }.summary-item span { color:var(--muted-fg); }.summary-item strong { font:600 13px var(--mono); }.summary-item.running::before,.summary-item.warning::before,.summary-item.danger::before { content:'';width:7px;height:7px;border-radius:50%;background:var(--success); }.summary-item.warning::before { background:var(--warning); }.summary-item.danger::before { background:var(--danger); }
 .table-wrap { background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:auto; }
-table { width:100%;border-collapse:collapse;font-size:12.5px; } thead { background:var(--muted); } th { text-align:left;padding:8px 14px;font-size:11px;font-weight:600;color:var(--muted-fg);border-bottom:1px solid var(--border);white-space:nowrap; } td { padding:10px 14px;border-bottom:1px solid var(--border);vertical-align:middle; } tbody tr:hover { background:var(--muted); } tbody tr:last-child td { border-bottom:none; }
+/* 表格尺寸全部走令牌（见 :root 的 --table-*）。这里是最低优先级的基线，
+   metabase-theme.css 再用同名令牌覆盖一次，两边语义必须一致 */
+table { width:100%;border-collapse:collapse;font-size:var(--table-font-size,12.5px); }
+thead { background:var(--table-head-bg,var(--muted)); }
+th { text-align:left;padding:var(--table-head-py,8px) var(--table-cell-px,14px);font-size:var(--table-head-font-size,11px);font-weight:600;color:var(--table-head-fg,var(--muted-fg));border-bottom:1px solid var(--table-line,var(--border));white-space:nowrap; }
+td { padding:var(--table-cell-py,10px) var(--table-cell-px,14px);border-bottom:1px solid var(--table-line,var(--border));vertical-align:middle; }
+/* 行高只给「数据表」（列表页与看板卡片）：数据开发/向导里的紧凑预览表有自己的稀疏行高，
+   全局写死 height 会把它们一起撑高 */
+.table-wrap table td { height:var(--table-row-h,auto); }
+/* 悬停背景必须打在 td 上：斑马纹也刷 td，打在 tr 上会被盖住 */
+tbody tr:hover > td { background:var(--table-hover-bg,var(--muted)); }
+tbody tr:last-child > td { border-bottom:none; }
 .task-link { font-weight:600; }.task-desc { margin-top:3px;font-size:11.5px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }.mono { font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere; }.muted,.dim { color:var(--muted-fg); }.danger-text { color:var(--danger); }
 .badge,.status-badge { display:inline-flex;align-items:center;gap:5px;padding:1.5px 8px;border-radius:6px;font-size:11px;font-weight:500;white-space:nowrap;line-height:1.6;background:var(--muted);color:var(--muted-fg); }.badge .dot,.status-badge i { width:5px;height:5px;border-radius:50%;background:currentColor; }
 .badge-success,.status-running,.status-active { color:var(--success);background:var(--success-bg); }.badge-danger,.status-failed { color:var(--danger);background:var(--danger-bg); }.badge-warning,.status-paused,.status-degraded { color:var(--warning);background:var(--warning-bg); }.badge-info,.status-starting,.status-catching { color:var(--info);background:var(--info-bg); }.status-snapshotting { color:var(--purple);background:var(--purple-bg); }

@@ -22,7 +22,7 @@ class DatasetExtractTest {
 
     @Test
     void createsEmptyOfflineDatasetAndExplainsMissingData() {
-        long id = datasets.createExtract("离线数据集", "flow output", "admin");
+        long id = datasets.createExtract("离线数据集", "flow output", null, "admin");
 
         var dataset = repository.dataset(id);
         assertThat(dataset.datasetType()).isEqualTo("EXTRACT");

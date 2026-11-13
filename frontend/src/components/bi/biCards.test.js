@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_LIMIT, blankConfig, cardRequirement, formatMetricValue, hasActiveFilter,
-  hasMetricFormat, metricFormatLabel
+  hasMetricFormat, metricFormatLabel, tableStyle
 } from './biCards'
 
 const card = filters => ({ type: 'bar', config: { filters } })
@@ -98,5 +98,33 @@ describe('数值字段的数据格式', () => {
   it('菜单摘要跟着格式变', () => {
     expect(metricFormatLabel({ format: { type: 'number', precision: 2, unit: 'wan' } })).toBe('数值 · 2 位 · 万')
     expect(metricFormatLabel({})).toBe('默认')
+  })
+})
+
+describe('tableStyle', () => {
+  it('老卡片没有外观配置时走默认值', () => {
+    // 竖线默认开、斑马纹默认关，行高与 CSS 的 --table-row-h 同源
+    expect(tableStyle({})).toEqual({
+      density: 'compact', rowHeight: 34, gridLines: true, striped: false, wrap: false,
+      headerHeight: 0, headerTone: 'default'
+    })
+    expect(tableStyle(undefined).density).toBe('compact')
+  })
+
+  it('认配置里的密度/开关/表头', () => {
+    expect(tableStyle({ density: 'comfortable', gridLines: false, striped: true, wrap: true, headerHeight: 40, headerTone: 'brand' }))
+      .toEqual({
+        density: 'comfortable', rowHeight: 54, gridLines: false, striped: true, wrap: true,
+        headerHeight: 40, headerTone: 'brand'
+      })
+  })
+
+  it('配置里的脏值不会把渲染搞崩', () => {
+    const style = tableStyle({ density: 'huge', headerHeight: 'abc', headerTone: 'rainbow' })
+    expect(style.density).toBe('compact')
+    expect(style.headerHeight).toBe(0)
+    expect(style.headerTone).toBe('default')
+    // 超范围的高度也按「跟随密度」处理
+    expect(tableStyle({ headerHeight: 500 }).headerHeight).toBe(0)
   })
 })

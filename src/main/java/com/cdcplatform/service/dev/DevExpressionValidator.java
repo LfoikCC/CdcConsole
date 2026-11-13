@@ -21,13 +21,14 @@ import java.util.regex.Pattern;
  */
 public final class DevExpressionValidator {
 
-    /** 允许的 H2 内置函数：纯确定性、无副作用。 */
+    /** 允许的 H2 内置函数：纯确定性、无副作用。{@code NOW()} 是唯一的例外（计算时间戳列要用）。 */
     public static final Set<String> FUNCTIONS = Set.of(
             "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNC", "MOD", "POWER", "SQRT", "SIGN",
             "CONCAT", "LENGTH", "CHAR_LENGTH", "UPPER", "LOWER", "TRIM", "LTRIM", "RTRIM",
             "SUBSTRING", "REPLACE", "LEFT", "RIGHT", "LPAD", "RPAD", "INSTR", "POSITION",
             "COALESCE", "NULLIF",
-            "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND");
+            "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND",
+            "NOW");
 
     private static final Set<String> CONSTANTS = Set.of("NULL", "TRUE", "FALSE");
 
@@ -108,6 +109,23 @@ public final class DevExpressionValidator {
             if (column != null) {
                 out.append("up.\"").append(column.physical()).append('"');
                 i += column.label().length();
+                continue;
+            }
+
+            // {字段名} 占位符：与卡片编辑器里的计算字段写法保持一致。
+            // 列名本身可能带空格、点号、括号，只有用大括号包起来才不会被 token 规则拆坏。
+            if (c == '{') {
+                int close = expression.indexOf('}', i + 1);
+                if (close < 0) {
+                    throw new IllegalArgumentException("表达式第 " + (i + 1) + " 个字符处的 { 没有闭合");
+                }
+                String reference = expression.substring(i + 1, close).trim();
+                ColumnMeta referenced = findLabel(sorted, reference);
+                if (referenced == null) {
+                    throw new IllegalArgumentException("表达式引用了不存在的字段：" + reference + "。" + availableColumns(upstream));
+                }
+                out.append("up.\"").append(referenced.physical()).append('"');
+                i = close + 1;
                 continue;
             }
 
@@ -205,6 +223,16 @@ public final class DevExpressionValidator {
                 }
             }
             return column;
+        }
+        return null;
+    }
+
+    /** 按列名精确找一列：{@code {字段名}} 占位符走这里，不做前缀匹配。 */
+    private static ColumnMeta findLabel(List<ColumnMeta> sorted, String label) {
+        for (ColumnMeta column : sorted) {
+            if (column.label() != null && column.label().equals(label)) {
+                return column;
+            }
         }
         return null;
     }

@@ -7,7 +7,8 @@ import { dashboardConditions } from './biFilters'
 import {
   AGG_FUNCTIONS, AXIS_TYPES, CARD_TYPES, CHART_TYPES, COMPARATORS, COMPUTED_TYPES, DATASET_LABELS,
   COUNT_UNITS, CURRENCIES, FORMAT_PRECISIONS, FORMAT_TYPES, MAX_LIMIT, NO_AGG, cardRequirement,
-  computedFields, filterLabel, formatMetricValue, metricFormat, metricFormatLabel, metricLimit
+  computedFields, filterLabel, formatMetricValue, metricFormat, metricFormatLabel, metricLimit,
+  TABLE_HEADER_MAX, TABLE_HEADER_MIN, TABLE_HEADER_TONES
 } from './biCards'
 import BiCardView from './BiCardView.vue'
 import ComputedFieldDialog from './ComputedFieldDialog.vue'
@@ -57,6 +58,8 @@ const FILTER_KINDS = [
 
 const preview = ref(null)
 const previewLoading = ref(false)
+/** 预览里数据表翻到第几页的起点：配置没保存也要能翻，所以直接传给后端 */
+const previewOffset = ref(0)
 
 // 绘制栏宽度：默认和左侧字段栏一致，可以拖右边调整，记在本机下次打开还是这么宽
 const DRAW_MIN = 200
@@ -125,6 +128,12 @@ const querySignature = computed(() => JSON.stringify({
 
 watch(() => props.card.datasetId, loadDetail, { immediate: true })
 watch(querySignature, schedulePreview)
+// 分页开关与每页行数会改变取数方式（整表一次取 vs 只取一页），要重新取一次预览；
+// 密度/竖线/斑马纹只影响绘制，不进这里，否则改个行高就重新查库
+watch(() => [config.value.pagination, config.value.pageSize], () => {
+  previewOffset.value = 0
+  schedulePreview()
+})
 // 之前缺字段、没取过数；补上之后签名会变。但「换成另一种能画的类型」签名不变，这里补一次。
 watch(() => cardRequirement(props.card).complete, complete => {
   if (complete && !preview.value && props.card.datasetId != null) schedulePreview()
@@ -574,6 +583,8 @@ function stamp(value) {
 }
 
 function changed() {
+  // 配置一改，结果集就变了：上一页的 offset 已经没有意义，回到第一页
+  previewOffset.value = 0
   emit('change')
 }
 
@@ -593,6 +604,37 @@ function setLimit(value) {
 /** 分页条上直接改每页条数：跟着存进配置，刷新后还是这个值。 */
 function onPageSize(value) {
   config.value.pageSize = value
+  changed()
+}
+
+// ------------------------------------------------------------ 表格外观
+/**
+ * 属性面板的分组：按功能折叠，默认只展开「基本格式」。
+ *
+ * <p>面板列只有 236px，四组全展开会一路滚到底；用分组是因为以后还要往里加
+ * （表头字号、列对齐、小计/总计……），平铺下去就找不着了。
+ */
+const openGroups = ref({ basic: true })
+function toggleGroup(name) {
+  openGroups.value = { ...openGroups.value, [name]: !openGroups.value[name] }
+}
+
+/** 写一个外观配置项。只影响绘制，不触发重新取数。 */
+function setOption(key, value) {
+  config.value[key] = value
+  changed()
+}
+
+/** 清空自定义列宽，回到按内容自适应。 */
+function resetColumnWidths() {
+  config.value.columnWidths = {}
+  changed()
+}
+const hasColumnWidths = computed(() => Object.keys(config.value.columnWidths || {}).length > 0)
+
+/** 预览区拖动表头调列宽：写回配置，随卡片一起保存。 */
+function onPreviewColumnWidths(widths) {
+  config.value.columnWidths = widths || {}
   changed()
 }
 
@@ -1059,6 +1101,51 @@ function switchType(type) {
 
 // ------------------------------------------------------------------ 预览
 
+/**
+ * 卡片名称就在预览图上方直接改。
+ *
+ * <p>名称以前放在编辑器顶部（「返回看板」右边），和它描述的那张图隔着大半屏；
+ * 现在只保留图上这一个，鼠标移上去出现细边框、点进去变蓝框，回车/失焦保存、Esc 还原。
+ */
+const titleDraft = ref(props.card.title || '')
+const titleFocused = ref(false)
+/** 进入编辑前的名字：Esc 要还原到它 */
+let titleBefore = ''
+
+watch(() => props.card.title, value => {
+  // 别在用户正在输入时把输入框改掉
+  if (!titleFocused.value) titleDraft.value = value || ''
+})
+// 换一张卡片时输入框跟着换
+watch(() => props.card._k, () => {
+  titleDraft.value = props.card.title || ''
+})
+
+function focusTitle() {
+  titleFocused.value = true
+  titleBefore = props.card.title || ''
+}
+
+function commitTitle() {
+  if (!titleFocused.value) return
+  titleFocused.value = false
+  const name = titleDraft.value.trim()
+  // 名称不允许为空：留空就退回原名，别存一个空白标题出去
+  if (!name) {
+    titleDraft.value = props.card.title || ''
+    return
+  }
+  titleDraft.value = name
+  if (name === props.card.title) return
+  props.card.title = name
+  emit('change')
+}
+
+function cancelTitle() {
+  titleDraft.value = titleBefore
+  titleFocused.value = false
+}
+
 function schedulePreview() {
   clearTimeout(previewTimer)
   previewTimer = setTimeout(runPreview, 260)
@@ -1083,10 +1170,13 @@ async function runPreview() {
   const seq = ++previewSeq
   previewLoading.value = true
   try {
-    const result = await api('/bi/query', {
-      method: 'POST',
-      body: JSON.stringify({ datasetId: props.card.datasetId, config: current })
-    })
+    const body = { datasetId: props.card.datasetId, config: current }
+    // 数据表开了分页：预览也按页取，否则「共 N 条」和画布上的数对不上
+    if (props.card.type === 'table' && current.pagination) {
+      body.offset = previewOffset.value
+      body.limit = Number(current.pageSize) > 0 ? Number(current.pageSize) : 50
+    }
+    const result = await api('/bi/query', { method: 'POST', body: JSON.stringify(body) })
     if (seq !== previewSeq) return
     preview.value = { ok: true, ...result }
   } catch (e) {
@@ -1094,6 +1184,12 @@ async function runPreview() {
   } finally {
     if (seq === previewSeq) previewLoading.value = false
   }
+}
+
+/** 预览区翻页：按 offset 重取这一页，不走防抖（点了就该马上有反应）。 */
+function onPreviewPage({ offset }) {
+  previewOffset.value = offset
+  runPreview()
 }
 </script>
 
@@ -1453,10 +1549,16 @@ async function runPreview() {
     <!-- ③ 预览 -->
     <section class="bi-ce-col bi-ce-preview" aria-label="预览">
       <div class="bi-ce-preview-head">
-        <span>{{ card.title || '未命名卡片' }}</span>
+        <input v-model="titleDraft" class="bi-ce-preview-title" aria-label="卡片标题"
+               placeholder="未命名卡片" title="点击修改卡片名称"
+               @focus="focusTitle" @blur="commitTitle"
+               @keydown.enter.prevent="$event.target.blur()"
+               @keydown.esc.prevent="cancelTitle(); $event.target.blur()">
       </div>
       <div class="bi-ce-preview-body">
-        <BiCardView :card="card" :data="preview" :loading="previewLoading" @page-size="onPageSize"/>
+        <BiCardView :card="card" :data="preview" :loading="previewLoading"
+                    @page-size="onPageSize" @page="onPreviewPage"
+                    @column-widths="onPreviewColumnWidths"/>
       </div>
     </section>
 
@@ -1490,27 +1592,106 @@ async function runPreview() {
             <cdc-switch :model-value="!!config.showLabel"/>
           </div>
         </div>
+        <!-- 表格属性：按功能分组，后面还会往里加（表头字号、列对齐、小计总计…） -->
         <template v-if="card.type === 'table'">
-          <div class="bi-toggle-row" @click="toggleOption('pagination', false)">
-            <span>表格分页</span>
-            <cdc-switch :model-value="!!config.pagination"/>
+          <div class="bi-prop-group" :class="{ 'is-open': openGroups.basic }">
+            <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.basic"
+                    @click="toggleGroup('basic')">
+              <ChevronRight :size="12" class="bi-prop-caret"/>基本格式
+            </button>
+            <div v-if="openGroups.basic" class="bi-prop-body">
+              <div class="bi-toggle-row" @click="toggleOption('wrap', false)">
+                <span>自动换行</span>
+                <cdc-switch :model-value="config.wrap === true"/>
+              </div>
+              <div class="bi-toggle-row" @click="toggleOption('gridLines', true)">
+                <span>竖线分隔</span>
+                <cdc-switch :model-value="config.gridLines !== false"/>
+              </div>
+              <div class="bi-toggle-row" @click="toggleOption('striped', false)">
+                <span>斑马纹</span>
+                <cdc-switch :model-value="config.striped === true"/>
+              </div>
+              <div class="bi-toggle-row" @click="toggleOption('showRowIndex', false)">
+                <span>显示行序号</span>
+                <cdc-switch :model-value="!!config.showRowIndex"/>
+              </div>
+            </div>
           </div>
-          <div v-if="config.pagination" class="bi-toggle-row bi-toggle-field">
-            <span>每页行数</span>
-            <cdc-select class="bi-page-size" :model-value="config.pageSize || 50"
-                        @update:model-value="value => { config.pageSize = value; changed() }">
-              <cdc-option v-for="size in PAGE_SIZES" :key="size" :label="String(size)" :value="size"/>
-            </cdc-select>
+
+          <div class="bi-prop-group" :class="{ 'is-open': openGroups.header }">
+            <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.header"
+                    @click="toggleGroup('header')">
+              <ChevronRight :size="12" class="bi-prop-caret"/>表头设置
+            </button>
+            <div v-if="openGroups.header" class="bi-prop-body">
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">表头高度</span>
+                <cdc-input-number :model-value="config.headerHeight || null"
+                                  :min="TABLE_HEADER_MIN" :max="TABLE_HEADER_MAX" placeholder="跟随内容"
+                                  style="width:100%"
+                                  @update:model-value="value => setOption('headerHeight', value || 0)"/>
+                <span class="bi-prop-help">留空跟随内容；{{ TABLE_HEADER_MIN }}–{{ TABLE_HEADER_MAX }} px</span>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">表头底色</span>
+                <cdc-select :model-value="config.headerTone || 'default'"
+                            @update:model-value="value => setOption('headerTone', value)">
+                  <cdc-option v-for="item in TABLE_HEADER_TONES" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+            </div>
           </div>
-          <div class="bi-toggle-row" @click="toggleOption('showRowIndex', false)">
-            <span>显示行序号</span>
-            <cdc-switch :model-value="!!config.showRowIndex"/>
+
+          <div class="bi-prop-group" :class="{ 'is-open': openGroups.data }">
+            <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.data"
+                    @click="toggleGroup('data')">
+              <ChevronRight :size="12" class="bi-prop-caret"/>表格数据
+            </button>
+            <div v-if="openGroups.data" class="bi-prop-body">
+              <div class="bi-toggle-row" @click="toggleOption('pagination', false)">
+                <span>表格分页</span>
+                <cdc-switch :model-value="!!config.pagination"/>
+              </div>
+              <div v-if="config.pagination" class="bi-toggle-row bi-toggle-field">
+                <span>每页行数</span>
+                <cdc-select class="bi-page-size" :model-value="config.pageSize || 50"
+                            @update:model-value="value => { config.pageSize = value; changed() }">
+                  <cdc-option v-for="size in PAGE_SIZES" :key="size" :label="String(size)" :value="size"/>
+                </cdc-select>
+              </div>
+              <div v-if="config.pagination" class="bi-prop-field">
+                <span class="bi-prop-label">最多显示行数</span>
+                <span class="bi-hint-text">不限制（按页取）</span>
+              </div>
+              <div v-else class="bi-prop-field">
+                <span class="bi-prop-label">最多显示行数</span>
+                <cdc-input-number :model-value="limitValue" :min="1" :max="MAX_LIMIT" placeholder="不限制"
+                                  style="width:100%" @update:model-value="setLimit"/>
+                <span class="bi-prop-help">留空表示不限制，服务端最多返回 {{ MAX_LIMIT }} 行</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="bi-prop-group" :class="{ 'is-open': openGroups.column }">
+            <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.column"
+                    @click="toggleGroup('column')">
+              <ChevronRight :size="12" class="bi-prop-caret"/>列设置
+            </button>
+            <div v-if="openGroups.column" class="bi-prop-body">
+              <div class="bi-prop-field">
+                <span class="bi-prop-help">拖动表头右侧的分隔线调整列宽，双击分隔线恢复该列自适应。</span>
+                <button type="button" class="btn btn-ghost btn-sm" :disabled="!hasColumnWidths"
+                        @click="resetColumnWidths">恢复自适应</button>
+              </div>
+            </div>
           </div>
         </template>
-        <cdc-form-item label="最多显示行数">
+        <cdc-form-item v-if="card.type !== 'table'" label="最多显示行数"
+                       :help="`留空表示不限制，服务端最多返回 ${MAX_LIMIT} 行`">
           <cdc-input-number :model-value="limitValue" :min="1" :max="MAX_LIMIT" placeholder="不限制"
                             style="width:100%" @update:model-value="setLimit"/>
-          <div class="form-help">留空表示不限制，服务端最多返回 {{ MAX_LIMIT }} 行</div>
         </cdc-form-item>
       </template>
     </section>

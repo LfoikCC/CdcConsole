@@ -8,6 +8,17 @@ import * as echarts from 'echarts'
  */
 const DEFAULT_RENDERER = 'svg'
 
+/** 图例贴在容器底部的位置。 */
+export const LEGEND_BOTTOM = 4
+
+/**
+ * 绘图区底边在图例之上的高度。
+ *
+ * <p>图例单行高约 20px（贴在容器底 4px 处），再加上 8px 间距就是 32；
+ * 打开图例时 grid.bottom 用它，关着的时候仍然是统一的 16。
+ */
+export const GRID_BOTTOM_WITH_LEGEND = LEGEND_BOTTOM + 28
+
 export function createChart(element, renderer = DEFAULT_RENDERER) {
   const chart = echarts.init(element, null, {
     renderer,
@@ -83,9 +94,13 @@ export function chartStyle() {
         // body 上是 antialiased，Windows 下等于关掉 ClearType，这里改回次像素
         + '-webkit-font-smoothing:subpixel-antialiased;text-rendering:optimizeLegibility;',
       axisPointer: { type: 'line', lineStyle: { color: vars.muted, type: 'dashed' } } },
-    legend: { type: 'scroll', bottom: 4, left: 12, right: 12, itemWidth: 16, itemHeight: 8, itemGap: 18,
-      textStyle: text, pageTextStyle: text, pageIconColor: vars.foreground, pageIconInactiveColor: vars.border },
-    grid: { left: 16, right: 24, top: 40, bottom: 64, containLabel: true },
+    legend: { type: 'scroll', bottom: LEGEND_BOTTOM, left: 12, right: 12, itemWidth: 16, itemHeight: 8,
+      itemGap: 18, textStyle: text, pageTextStyle: text, pageIconColor: vars.foreground,
+      pageIconInactiveColor: vars.border },
+    // 四边统一 16px（containLabel 会把轴刻度文字算进这块留白里，视觉上就是等距）。
+    // 以前 top:40 / bottom:64 是为了给图例和轴名预留位置，但图例默认是关的，
+    // 关掉后就剩两大片空白，卡片本身又不高，图被压得很扁。
+    grid: { left: 16, right: 16, top: 16, bottom: 16, containLabel: true },
   }
 }
 

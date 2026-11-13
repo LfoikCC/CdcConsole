@@ -198,6 +198,8 @@
 .fnode-sql .fnode-icon { color: var(--purple); }
 .fnode-op .fnode-icon { color: var(--foreground); }
 .fnode-sink .fnode-icon { color: var(--success); }
+/* 子任务：调度链上的一环，用橙色和「写库」区分开 */
+.fnode-chain .fnode-icon { color: var(--warning); }
 
 .fnode-port {
   position: absolute; top: 50%; width: 9px; height: 9px; margin-top: -4.5px;
@@ -361,6 +363,46 @@
 }
 .nd-join-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-fg); font-size: 11.5px; }
 .nd-list { margin-bottom: 12px; }
+/* 计算字段：一个「添加计算字段」按钮 + 已配置字段的卡片清单 */
+.nd-calc { margin-bottom: 12px; }
+.nd-calc-add {
+  width: 100%; height: 32px; margin-bottom: 12px;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: var(--radius-control);
+  background: var(--card); color: var(--foreground); font-size: 12.5px; cursor: pointer;
+}
+.nd-calc-add:hover { border-color: var(--primary); color: var(--primary); }
+.nd-calc-title { margin-bottom: 6px; color: var(--muted-fg); font-size: 12px; }
+.nd-calc-empty {
+  padding: 10px; border: 1px dashed var(--border); border-radius: var(--radius-control);
+  color: var(--muted-fg); font-size: 12px; text-align: center;
+}
+.nd-calc-item {
+  margin-bottom: 6px; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-control);
+}
+.nd-calc-head {
+  display: flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 6px 0 4px; background: var(--muted);
+}
+.nd-calc-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: 0; background: transparent;
+  color: var(--muted-fg); cursor: pointer; transition: transform .12s ease;
+}
+.nd-calc-item.is-open .nd-calc-toggle { transform: rotate(180deg); }
+.nd-calc-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px; font-weight: 600; color: var(--foreground);
+}
+.nd-calc-type { flex-shrink: 0; color: var(--muted-fg); font-size: 11px; }
+.nd-calc-head .icon-btn { width: 22px; height: 22px; }
+.nd-calc-expr {
+  margin: 0; padding: 8px 10px; background: var(--card);
+  border-top: 1px solid var(--border-subtle);
+  font: 12px/1.6 var(--mono); color: var(--foreground);
+  white-space: pre-wrap; word-break: break-all;
+}
 .nd-join { margin-bottom: 10px; }
 .nd-empty {
   display: flex; flex-direction: column; gap: 8px; align-items: flex-start;

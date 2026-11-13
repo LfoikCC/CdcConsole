@@ -153,7 +153,7 @@ public class DatasetExcelImporter {
 
     public long importSheet(String name, String description, String token, String fileName,
                             int sheetIndex, int headerRow, Integer startColumn, Integer endColumn,
-                            List<ColumnSpec> columns, String dedupeKey, String user) {
+                            List<ColumnSpec> columns, String dedupeKey, Long folderId, String user) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("请填写数据集名称");
         }
@@ -204,7 +204,8 @@ public class DatasetExcelImporter {
             Files.copy(tmp, stored, StandardCopyOption.REPLACE_EXISTING);
 
             Dataset dataset = new Dataset(datasetId, name.trim(), description, "EXCEL", null, null, null, null,
-                    props.getStorageSchema(), storageTable, rows, metasForDb.size(), "READY", user, null, null);
+                    props.getStorageSchema(), storageTable, rows, metasForDb.size(), "READY", user, null, null,
+                    folderId);
             datasets.create(dataset, metasForDb);
             datasets.saveFile(datasetId, fileName == null || fileName.isBlank() ? tmp.getFileName().toString() : fileName,
                     Files.size(stored), sha256, stored.toString());

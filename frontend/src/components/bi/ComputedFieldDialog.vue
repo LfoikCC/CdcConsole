@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Calendar, FunctionSquare, Hash, Search, Type } from 'lucide-vue-next'
 import { CdcMessage } from '../ui/feedback'
+import { COMPUTED_FIELD_TYPES, COMPUTED_FUNCTION_GROUPS, COMPUTED_FUNCTIONS } from './computedFunctions'
 
 /**
  * 计算字段编辑器。
@@ -9,7 +10,12 @@ import { CdcMessage } from '../ui/feedback'
  * <p>表达式里用 <code>{字段名}</code> 引用数据集字段：保存的是展示名，后端在拼 SQL 时
  * 再换成物理列名（Excel / 离线数据集的物理列是 C1..Cn，写死物理名换数据集就废了）。
  * 允许在里面直接写聚合函数，例如 {@code SUM({金额}) + SUM({税额})}。
+ *
+ * <p>同一套弹窗被数据流的「添加计算列」算子复用：那里能用的函数与类型取决于执行引擎，
+ * 所以函数目录和类型选项都做成 props，默认值仍是卡片编辑器的那一套。
  */
+const GROUPS = COMPUTED_FUNCTION_GROUPS
+
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   /** 数据集字段：[{ name, dataType, numeric }] */
@@ -17,48 +23,14 @@ const props = defineProps({
   /** 已经存在的计算字段，用来查重名 */
   computed: { type: Array, default: () => [] },
   /** 编辑已有计算字段时传 { index, name, type, expr } */
-  editing: { type: Object, default: null }
+  editing: { type: Object, default: null },
+  /** 可选函数目录：[{ name, group, signature, hint }] */
+  functions: { type: Array, default: () => COMPUTED_FUNCTIONS },
+  /** 字段类型下拉：[{ value, label }] */
+  typeOptions: { type: Array, default: () => COMPUTED_FIELD_TYPES }
 })
 
 const emit = defineEmits(['update:modelValue', 'submit', 'remove'])
-
-const FUNCTIONS = [
-  { name: 'SUM', group: '聚合', signature: 'SUM(数值)', hint: '求和' },
-  { name: 'AVG', group: '聚合', signature: 'AVG(数值)', hint: '平均值' },
-  { name: 'COUNT', group: '聚合', signature: 'COUNT(字段)', hint: '计数' },
-  { name: 'COUNT_DISTINCT', group: '聚合', signature: 'COUNT(DISTINCT 字段)', hint: '去重计数' },
-  { name: 'MIN', group: '聚合', signature: 'MIN(字段)', hint: '最小值' },
-  { name: 'MAX', group: '聚合', signature: 'MAX(字段)', hint: '最大值' },
-  { name: 'ABS', group: '数学', signature: 'ABS(数值)', hint: '绝对值' },
-  { name: 'CEIL', group: '数学', signature: 'CEIL(数值)', hint: '向上取整' },
-  { name: 'FLOOR', group: '数学', signature: 'FLOOR(数值)', hint: '向下取整' },
-  { name: 'ROUND', group: '数学', signature: 'ROUND(数值, 小数位)', hint: '四舍五入' },
-  { name: 'MOD', group: '数学', signature: 'MOD(数值, 除数)', hint: '取余' },
-  { name: 'CONCAT', group: '文本', signature: 'CONCAT(字段, 字段)', hint: '拼接文本' },
-  { name: 'LENGTH', group: '文本', signature: 'LENGTH(字段)', hint: '字符长度' },
-  { name: 'LOWER', group: '文本', signature: 'LOWER(字段)', hint: '转小写' },
-  { name: 'UPPER', group: '文本', signature: 'UPPER(字段)', hint: '转大写' },
-  { name: 'SUBSTR', group: '文本', signature: 'SUBSTR(字段, 起点, 长度)', hint: '截取文本' },
-  { name: 'TRIM', group: '文本', signature: 'TRIM(字段)', hint: '去掉首尾空格' },
-  { name: 'REPLACE', group: '文本', signature: 'REPLACE(字段, 原值, 新值)', hint: '替换文本' },
-  { name: 'COALESCE', group: '文本', signature: 'COALESCE(字段, 默认值)', hint: '空值取默认' },
-  { name: 'IFNULL', group: '文本', signature: 'IFNULL(字段, 默认值)', hint: '空值取默认（MySQL）' },
-  { name: 'NULLIF', group: '文本', signature: 'NULLIF(表达式, 值)', hint: '相等时返回空' },
-  { name: 'DATE', group: '日期', signature: 'DATE(字段)', hint: '截取日期' },
-  { name: 'YEAR', group: '日期', signature: 'YEAR(字段)', hint: '取年份' },
-  { name: 'MONTH', group: '日期', signature: 'MONTH(字段)', hint: '取月份' },
-  { name: 'DAY', group: '日期', signature: 'DAY(字段)', hint: '取日' },
-  { name: 'DATE_FORMAT', group: '日期', signature: 'DATE_FORMAT(字段, 格式)', hint: '格式化日期' },
-  { name: 'DATEDIFF', group: '日期', signature: 'DATEDIFF(结束, 开始)', hint: '相差天数' },
-  { name: 'CASE', group: '逻辑', signature: 'CASE WHEN 条件 THEN 值 ELSE 值 END', hint: '条件取值' },
-  { name: 'CASE_WHEN', group: '逻辑', signature: 'CASE 字段 WHEN 值 THEN 值 ELSE 值 END', hint: '按值分支' }
-]
-const GROUPS = ['全部', '聚合', '数学', '文本', '日期', '逻辑']
-const TYPES = [
-  { value: 'NUMBER', label: '数值' },
-  { value: 'TEXT', label: '文本' },
-  { value: 'DATE', label: '日期' }
-]
 
 const name = ref('')
 const type = ref('')
@@ -74,7 +46,7 @@ const gutter = ref(null)
 
 const title = computed(() => (props.editing ? '编辑计算字段' : '计算字段编辑器'))
 
-const visibleFunctions = computed(() => FUNCTIONS.filter(item => {
+const visibleFunctions = computed(() => props.functions.filter(item => {
   const matchGroup = group.value === '全部' || item.group === group.value
   const key = functionKeyword.value.trim().toLowerCase()
   return matchGroup && (!key || item.name.toLowerCase().includes(key))
@@ -193,8 +165,9 @@ function submit() {
     CdcMessage.warning('请填写计算表达式')
     return
   }
-  // 占位符必须能在数据集里找到，否则要等到预览才报错
-  const missing = [...expression.matchAll(/\{([^{}]+)}/g)]
+  // 占位符必须能在数据集里找到，否则要等到预览才报错。
+  // 数据流算子那边「上游还没预览」时字段清单是空的，这时不拦（结构校验与运行期还会再查）。
+  const missing = props.fields.length === 0 ? [] : [...expression.matchAll(/\{([^{}]+)}/g)]
     .map(match => match[1].trim())
     .filter(reference => !props.fields.some(item => item.name === reference))
   if (missing.length) {
@@ -230,7 +203,7 @@ function remove() {
         <label class="cf-form-item">
           <span class="cf-label">字段类型<span class="req">*</span></span>
           <cdc-select v-model="type" placeholder="请选择">
-            <cdc-option v-for="item in TYPES" :key="item.value" :label="item.label" :value="item.value"/>
+            <cdc-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value"/>
           </cdc-select>
         </label>
       </div>

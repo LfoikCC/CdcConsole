@@ -83,6 +83,18 @@ describe('ComputedFieldDialog', () => {
     expect(names).not.toContain('ABS')
   })
 
+  it('accepts a narrowed function catalog and type list', async () => {
+    // 数据流算子复用这个弹窗，但只能用执行引擎支持的函数与 CAST 类型
+    const wrapper = mountDialog({
+      functions: [{ name: 'NOW', group: '日期', signature: 'NOW()', hint: '当前时间' }],
+      typeOptions: [{ value: 'TIMESTAMP', label: 'TIMESTAMP' }]
+    })
+
+    expect(wrapper.findAll('.cf-fn').map(item => item.text())).toEqual(['NOW'])
+    await wrapper.find('.select-trigger').trigger('click')
+    expect(wrapper.find('[role=option]').text()).toBe('TIMESTAMP')
+  })
+
   it('warns when the expression references an unknown field', async () => {
     const wrapper = mountDialog()
 

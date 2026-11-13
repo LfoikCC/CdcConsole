@@ -225,4 +225,20 @@ class DevTempTableStoreTest {
         assertThat(a).matches("DEV_TMP\\.T_7_[A-Za-z0-9_]+");
         assertThat(a).isNotEqualTo(b);
     }
+
+    @Test
+    void dropRunOnlyRemovesTablesOfThatRun() {
+        // 两条运行并行时，先结束的那条只能清自己的表；清空整个 schema 会把另一条正在用的删掉
+        store.create(store.tableName(1, "a"), List.of(new ColumnMeta(1, "id", "BIGINT")));
+        store.create(store.tableName(2, "b"), List.of(new ColumnMeta(1, "id", "BIGINT")));
+
+        int dropped = store.dropRun(1);
+
+        assertThat(dropped).isEqualTo(1);
+        assertThatThrownBy(() -> store.rowCount(store.tableName(1, "a")))
+                .isInstanceOf(IllegalStateException.class);
+        // 另一次运行的表和列目录都还在
+        assertThat(store.rowCount(store.tableName(2, "b"))).isZero();
+        assertThat(store.columnsOf(store.tableName(2, "b"))).hasSize(1);
+    }
 }

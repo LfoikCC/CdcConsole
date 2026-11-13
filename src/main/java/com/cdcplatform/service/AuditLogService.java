@@ -28,6 +28,8 @@ public class AuditLogService {
    if(parts.length>=4&&parts[2].equals("targets"))return db.sql("SELECT name,account_type,extra_json,enabled FROM cdc_account WHERE id=:id").param("id",Long.parseLong(parts[3])).query().listOfRows();
    if(parts.length>=4&&parts[2].equals("mail")&&parts[3].equals("config"))return db.sql("SELECT enabled,host,port,secure,username,from_name,from_email FROM mail_config WHERE id=1").query().singleRow();
    if(parts.length>=5&&parts[2].equals("mail")&&parts[3].equals("rules"))return db.sql("SELECT config_json FROM mail_rule WHERE id=:id").param("id",Long.parseLong(parts[4])).query().listOfRows();
+   // 数据流：调度字段一起快照，出问题能回溯「改之前是什么配置」
+   if(parts.length>=4&&parts[2].equals("flows")&&parts[3].matches("\\d+"))return db.sql("SELECT name,description,status,folder_id,schedule_type,schedule_cron,schedule_interval_seconds,schedule_enabled,schedule_next_run_at,schedule_pending_at,schedule_error FROM dev_flow WHERE id=:id").param("id",Long.parseLong(parts[3])).query().listOfRows();
    if(parts.length>=3&&parts[2].equals("settings"))return db.sql("SELECT setting_key,setting_value FROM app_setting").query().listOfRows();
   }catch(Exception e){
    // 快照失败不能静默：至少留一条可检索的 warn，并让 before_json 能区分「没有快照」和「快照失败」
@@ -36,7 +38,7 @@ public class AuditLogService {
   }return null;
  }
  public void recordRequest(HttpServletRequest req,HttpServletResponse res,Object before){
-  String p=req.getRequestURI();if(p.equals("/api/auth/me")&&res.getStatus()==401)return;boolean export=p.equals("/api/audit-logs/export");if((req.getMethod().equals("GET")&&!export&&res.getStatus()<400)||p.equals("/api/tasks/validate")||p.endsWith("/precheck"))return;
+  String p=req.getRequestURI();if(p.equals("/api/auth/me")&&res.getStatus()==401)return;boolean export=p.equals("/api/audit-logs/export");if((req.getMethod().equals("GET")&&!export&&res.getStatus()<400)||p.equals("/api/tasks/validate")||p.equals("/api/flows/schedule/preview")||p.endsWith("/precheck"))return;
   var u=(ConsoleIdentityService.User)req.getAttribute("audit-user");String[] parts=p.split("/");String type=parts.length>2?parts[2]:"system",id=parts.length>3?parts[3]:"";
   String action=switch(req.getMethod()){case "POST"->"CREATE";case "DELETE"->"DELETE";case "GET"->"READ";default->"EDIT";};
   if(p.contains("/actions/"))action=p.substring(p.lastIndexOf('/')+1).toUpperCase(Locale.ROOT);

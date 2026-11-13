@@ -60,4 +60,23 @@ describe('FlowRunView cancel', () => {
     expect(wrapper.findAll('button').some(button => button.text().includes('取消运行'))).toBe(false)
     wrapper.unmount()
   })
+
+  it('shows the trigger type in Chinese', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    // 以前直接显示 triggerType 原文（MANUAL），运维看运行记录时要猜
+    expect(wrapper.text()).toContain('触发方式')
+    expect(wrapper.text()).toContain('手动')
+    expect(wrapper.text()).not.toContain('MANUAL')
+
+    api.mockImplementation(async () => ({ run: { ...run, status: 'SUCCEEDED', triggerType: 'SCHEDULE' }, nodes: [] }))
+    const scheduled = render()
+    await flushPromises()
+    expect(scheduled.text()).toContain('调度')
+    expect(scheduled.text()).not.toContain('SCHEDULE')
+
+    wrapper.unmount()
+    scheduled.unmount()
+  })
 })

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronUp, Play, Save, Search, ShieldCheck } from 'lucide-vue-next'
-import { api } from '../../api'
+import { allDatasets, api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
 import FlowCanvas from '../../components/dev/FlowCanvas.vue'
 import NodeDrawer from '../../components/dev/NodeDrawer.vue'
@@ -34,6 +34,8 @@ const drawerRef = ref(null)
 const sources = ref([])
 const targets = ref([])
 const datasets = ref([])
+// 子任务节点要引用其它数据流，编辑器里得有一份可选清单
+const flowsList = ref([])
 const paletteQuery = ref('')
 
 const paletteGroups = computed(() => {
@@ -75,7 +77,7 @@ function serialize(value) {
 
 async function reloadDatasets() {
   try {
-    datasets.value = await api('/datasets?size=500').then(body => body.items || [])
+    datasets.value = await allDatasets()
   } catch (e) {
     CdcMessage.error(e.message)
   }
@@ -86,7 +88,8 @@ async function load() {
   try {
     sources.value = await api('/sources').then(body => body.items || [])
     targets.value = await api('/targets').then(body => body.items || [])
-    datasets.value = await api('/datasets?size=500').then(body => body.items || [])
+    datasets.value = await allDatasets()
+    flowsList.value = await api('/flows?size=100&folder=all').then(body => body.items || [])
     if (flowId.value) {
       const flow = await api(`/flows/${flowId.value}`)
       name.value = flow.name
@@ -329,7 +332,8 @@ async function deleteSelected() {
 async function validate() {
   busy.value = true
   try {
-    const report = await api('/flows/validate', {
+    // 带上当前流 id：校验器要能看出「子任务引用自己 / 形成环」
+    const report = await api(`/flows/validate${flowId.value ? `?flowId=${flowId.value}` : ''}`, {
       method: 'POST',
       body: JSON.stringify({ name: name.value, description: description.value, graph: graph.value })
     })
@@ -388,6 +392,7 @@ onMounted(load)
       <!-- 编辑时由配置栏接管左栏，避免再挤出一列 -->
       <NodeDrawer v-if="drawerOpen && selectedNode" :node="selectedNode"
                   :sources="sources" :targets="targets" :datasets="datasets"
+                  :flows="flowsList" :current-flow-id="flowId"
                   :upstream-columns="upstreamColumns" :second-upstream-columns="secondUpstreamColumns"
                   :upstream-label="upstreamLabel" :second-upstream-label="secondUpstreamLabel"
                   ref="drawerRef" :busy="busy"

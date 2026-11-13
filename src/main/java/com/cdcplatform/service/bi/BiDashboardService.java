@@ -35,9 +35,28 @@ public class BiDashboardService {
     public record SaveResult(int version, List<BiCard> cards) {
     }
 
-    /** 单张卡片的取数结果：一张失败不影响整个看板。 */
+    /**
+     * 单张卡片的取数结果：一张失败不影响整个看板。
+     *
+     * <p>{@code total} / {@code offset} / {@code hasMore} 只有开了分页的数据表会填，
+     * 其余卡片是 -1 / 0 / false（前端据此不画分页条）。
+     */
     public record CardData(Long cardId, boolean ok, List<String> columns, List<List<Object>> rows,
-                           boolean truncated, long elapsedMs, String error) {
+                           boolean truncated, long elapsedMs, long total, long offset, boolean hasMore,
+                           String error) {
+
+        static CardData blank(Long cardId) {
+            return new CardData(cardId, true, List.of(), List.of(), false, 0, -1, 0, false, null);
+        }
+
+        static CardData failed(Long cardId, String error) {
+            return new CardData(cardId, false, List.of(), List.of(), false, 0, -1, 0, false, error);
+        }
+
+        static CardData of(Long cardId, BiQueryService.Result result) {
+            return new CardData(cardId, true, result.columns(), result.rows(), result.truncated(),
+                    result.elapsedMs(), result.total(), result.offset(), result.hasMore(), null);
+        }
     }
 
     public record DashboardData(long elapsedMs, List<CardData> cards) {
@@ -49,6 +68,8 @@ public class BiDashboardService {
     private static final int MAX_TABLE_FIELDS = 50;
     /** 首页「最近发布 / 最近查看」各显示几个：再多就该去目录里翻了。 */
     private static final int RECENT_LIMIT = 6;
+    /** 数据表卡片没配每页行数时的默认值，与前端下拉的默认项一致。 */
+    private static final int DEFAULT_PAGE_SIZE = 50;
 
     private final BiDashboardRepository dashboards;
     private final DatasetRepository datasets;
@@ -80,6 +101,23 @@ public class BiDashboardService {
             ids = subtree(Long.parseLong(folder.trim()));
         }
         return dashboards.dashboards(q, status, !admin, ids, rootOnly);
+    }
+
+    /** 页签计数：与列表同口径（目录 + 关键字），不受状态筛选影响。 */
+    public Map<String, Long> counts(String q, boolean admin, String folder) {
+        boolean rootOnly = "root".equalsIgnoreCase(folder == null ? "" : folder.trim());
+        List<Long> ids = List.of();
+        if (!rootOnly && folder != null && !folder.isBlank()) {
+            ids = subtree(Long.parseLong(folder.trim()));
+        }
+        Map<String, Long> byStatus = dashboards.countByStatus(q, !admin, ids, rootOnly);
+        long published = byStatus.getOrDefault("PUBLISHED", 0L);
+        long draft = admin ? byStatus.getOrDefault("DRAFT", 0L) : 0L;
+        Map<String, Long> counts = new LinkedHashMap<>();
+        counts.put("all", published + draft);
+        counts.put("published", published);
+        counts.put("draft", draft);
+        return counts;
     }
 
     /** 首页三块：最近发布、我最近看的、草稿。 */
@@ -154,9 +192,34 @@ public class BiDashboardService {
     }
 
     public Detail detail(long id, boolean admin) {
+        return detail(id, admin, false);
+    }
+
+    /**
+     * 看板详情。
+     *
+     * @param published true = 要「发布页」那份内容（上次发布时冻结的快照）；
+     *                  false = 编辑器里的草稿。只读角色永远拿快照——草稿是作者的东西
+     */
+    public Detail detail(long id, boolean admin, boolean published) {
         BiDashboard dashboard = dashboards.dashboard(id);
         requireVisible(dashboard, admin);
+        if (published || !admin) {
+            var snapshot = "PUBLISHED".equals(dashboard.status()) ? dashboards.published(id) : null;
+            if (snapshot != null) {
+                return new Detail(withFilters(dashboard, snapshot.filters()), snapshot.cards());
+            }
+            // 老数据没有快照：退回草稿，至少不会把已发布的看板显示成空的
+        }
         return new Detail(dashboard, dashboards.cards(id));
+    }
+
+    /** 换一份筛选器，其余字段照抄：发布页的筛选器来自快照，不是草稿。 */
+    private static BiDashboard withFilters(BiDashboard dashboard, List<Map<String, Object>> filters) {
+        return new BiDashboard(dashboard.id(), dashboard.name(), dashboard.description(), dashboard.status(),
+                dashboard.version(), dashboard.createdBy(), dashboard.createdAt(), dashboard.updatedAt(),
+                dashboard.publishedAt(), dashboard.cardCount(), dashboard.folderId(),
+                filters == null ? List.of() : filters);
     }
 
     public long create(String name, String description, String actor, Long folderId) {
@@ -190,8 +253,29 @@ public class BiDashboardService {
                     throw new IllegalStateException("卡片「" + title(card) + "」还没有选择数据集");
                 }
             }
+            // 发布 = 把当前草稿冻结成快照：之后编辑器再保存卡片，发布页也还是这一份
+            dashboards.savePublished(id, cards, dashboard.filters());
         }
         dashboards.setStatus(id, published ? "PUBLISHED" : "DRAFT");
+        return dashboards.dashboard(id);
+    }
+
+    /**
+     * 重置：把草稿恢复成「发布页看到的那一份」。
+     *
+     * <p>编辑页是自动保存的，所以「撤销到上次发布」只能靠发布快照反向还原。
+     * 没发布过的看板没有快照，直接拒绝——前端也会把按钮置灰。
+     */
+    public BiDashboard resetToPublished(long id) {
+        BiDashboard dashboard = dashboards.dashboard(id);
+        if (!"PUBLISHED".equals(dashboard.status())) {
+            throw new IllegalStateException("看板还没发布过，没有可恢复的内容");
+        }
+        var snapshot = dashboards.published(id);
+        if (snapshot == null) {
+            throw new IllegalStateException("没有可恢复的发布内容");
+        }
+        dashboards.restoreDraft(id, snapshot.cards(), snapshot.filters());
         return dashboards.dashboard(id);
     }
 
@@ -230,7 +314,7 @@ public class BiDashboardService {
 
     /** 一次页面加载把所有卡片的数据取回来：串行执行，一张卡失败不影响其它卡。 */
     public DashboardData data(long id, boolean admin) {
-        return data(id, admin, null);
+        return data(id, admin, null, false);
     }
 
     /**
@@ -242,27 +326,84 @@ public class BiDashboardService {
      * @param runtimeFilters 为空表示用看板里存的那份
      */
     public DashboardData data(long id, boolean admin, List<Map<String, Object>> runtimeFilters) {
+        return data(id, admin, runtimeFilters, false);
+    }
+
+    /**
+     * 取数。
+     *
+     * @param published true = 按发布快照取（查看页），false = 按草稿取（编辑器）
+     */
+    public DashboardData data(long id, boolean admin, List<Map<String, Object>> runtimeFilters, boolean published) {
         long started = System.currentTimeMillis();
-        Detail detail = detail(id, admin);
+        Detail detail = detail(id, admin, published);
         List<Map<String, Object>> dashboardFilters = runtimeFilters != null
                 ? runtimeFilters
                 : (detail.dashboard().filters() == null ? List.of() : detail.dashboard().filters());
         List<CardData> results = new ArrayList<>();
         for (BiCard card : detail.cards()) {
             if ("text".equals(card.type()) || card.datasetId() == null) {
-                results.add(new CardData(card.id(), true, List.of(), List.of(), false, 0, null));
+                results.add(CardData.blank(card.id()));
                 continue;
             }
             try {
-                var result = queryService.query(card.datasetId(),
-                        CardConfig.parse(withDashboardFilters(card, dashboardFilters)));
-                results.add(new CardData(card.id(), true, result.columns(), result.rows(),
-                        result.truncated(), result.elapsedMs(), null));
+                Map<String, Object> config = withDashboardFilters(card, dashboardFilters);
+                CardConfig parsed = CardConfig.parse(config);
+                results.add(CardData.of(card.id(), paged(card)
+                        // 分页的数据表只取第一页：整表几百万行时，首屏没必要全拉回来再切片
+                        ? queryService.queryPage(card.datasetId(), parsed, 0, pageSize(card))
+                        : queryService.query(card.datasetId(), parsed)));
             } catch (RuntimeException e) {
-                results.add(new CardData(card.id(), false, List.of(), List.of(), false, 0, message(e)));
+                results.add(CardData.failed(card.id(), message(e)));
             }
         }
         return new DashboardData(System.currentTimeMillis() - started, results);
+    }
+
+    /**
+     * 数据表卡片翻页：一次只取一页。
+     *
+     * <p>走的是和首屏**完全一样**的配置合并（卡片条件 + 看板筛选器 + 发布快照），
+     * 所以翻到第 N 页看到的行与首屏同一个口径；有维度和汇总时，翻页翻的是
+     * {@code GROUP BY} 之后的结果，不会退化成明细行、也不会把一组的数拆开。
+     */
+    public CardData cardRows(long dashboardId, long cardId, boolean admin, boolean published,
+                             List<Map<String, Object>> runtimeFilters, long offset, int limit) {
+        Detail detail = detail(dashboardId, admin, published);
+        BiCard card = detail.cards().stream()
+                .filter(item -> item.id() != null && item.id() == cardId)
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "卡片不存在"));
+        if ("text".equals(card.type()) || card.datasetId() == null) {
+            return CardData.blank(card.id());
+        }
+        List<Map<String, Object>> filters = runtimeFilters != null
+                ? runtimeFilters
+                : (detail.dashboard().filters() == null ? List.of() : detail.dashboard().filters());
+        try {
+            return CardData.of(card.id(), queryService.queryPage(card.datasetId(),
+                    CardConfig.parse(withDashboardFilters(card, filters)), offset, limit));
+        } catch (RuntimeException e) {
+            return CardData.failed(card.id(), message(e));
+        }
+    }
+
+    /** 开了分页的数据表：一次只取一页，其余卡片仍然一次取完（图表要全量才能画对）。 */
+    private static boolean paged(BiCard card) {
+        return "table".equals(card.type()) && Boolean.TRUE.equals(card.config().get("pagination"));
+    }
+
+    private static int pageSize(BiCard card) {
+        Object raw = card.config().get("pageSize");
+        int value = raw instanceof Number number ? number.intValue() : 0;
+        if (value <= 0 && raw != null) {
+            try {
+                value = Integer.parseInt(String.valueOf(raw).trim());
+            } catch (NumberFormatException ignored) {
+                value = 0;
+            }
+        }
+        return value > 0 ? Math.min(value, BiQueryBuilder.MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE;
     }
 
     /**
@@ -295,6 +436,20 @@ public class BiDashboardService {
     /** 编辑器里的实时预览：配置还没落库，直接用请求体里的配置取数。 */
     public BiQueryService.Result preview(long datasetId, Map<String, Object> config) {
         return queryService.query(datasetId, CardConfig.parse(config));
+    }
+
+    /**
+     * 编辑器预览的分页版本：数据表卡片开着分页时，预览也要按页取，
+     * 否则「共 N 条」和画布上看到的对不上。
+     */
+    public BiQueryService.Result preview(long datasetId, Map<String, Object> config, Long offset, Integer limit) {
+        CardConfig parsed = CardConfig.parse(config);
+        if (offset == null && limit == null) {
+            return queryService.query(datasetId, parsed);
+        }
+        return queryService.queryPage(datasetId, parsed,
+                offset == null ? 0 : offset,
+                limit == null ? DEFAULT_PAGE_SIZE : limit);
     }
 
     // ------------------------------------------------------------ internals

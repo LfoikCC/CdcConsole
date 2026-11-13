@@ -18,7 +18,7 @@ export function resetCsrf() { csrfToken = null }
  * 放在 api() 里统一触发，比在每个调用点手写事件可靠；预览和校验虽然也是 POST，
  * 但只读不改数据，跳过。
  */
-const READ_ONLY_POST = /\/(preview|validate|query)$/
+const READ_ONLY_POST = /\/(preview|validate|query|inspect)$/
 let countsTimer = null
 function notifyCountsChanged(path) {
   if (READ_ONLY_POST.test(path)) return
@@ -71,4 +71,22 @@ export async function upload(path, formData, onProgress) {
     xhr.onerror = () => reject(new Error('上传失败，请检查网络'))
     xhr.send(formData)
   })
+}
+
+/**
+ * 取下全部数据集（用于「选择数据集」下拉）。
+ *
+ * <p>接口按页返回（每页最多 100 条），这里顺着 total 翻到底，不再写死「前 500 条」——
+ * 数据集超过一页时下拉会悄悄少选项，那种问题最难排查。
+ */
+export async function allDatasets() {
+  const items = []
+  for (let page = 0; ; page++) {
+    const body = await api(`/datasets?size=100&folder=all&page=${page}`)
+    const batch = body?.items || []
+    items.push(...batch)
+    const total = Number(body?.total || 0)
+    if (!batch.length || items.length >= total) break
+  }
+  return items
 }

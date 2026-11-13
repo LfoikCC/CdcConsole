@@ -364,35 +364,79 @@ public class DevOperatorSql {
 
     // ----------------------------------------------------------- CALCULATE
 
-    private Plan calculate(Map<String, Object> config, String upstream, List<ColumnMeta> up) {
-        String alias = text(config.get("alias"));
-        if (alias == null) {
-            throw new IllegalArgumentException("请填写新列名");
+    /**
+     * 计算列算子的字段清单。
+     *
+     * <p>新配置是 {@code fields: [{name, type, expr}]}，一次可以加多个列；老数据流是单列的
+     * {@code alias/expression/type}。这里把两种写法统一成同一份清单，历史配置不用改就能继续跑。
+     */
+    public static List<Map<String, String>> calculateFields(Map<String, Object> config) {
+        List<Map<String, String>> fields = new ArrayList<>();
+        for (Object raw : DevGraphValidator.asList(config.get("fields"))) {
+            if (!(raw instanceof Map<?, ?> item)) {
+                continue;
+            }
+            Map<String, String> field = new LinkedHashMap<>();
+            field.put("name", orEmpty(text(item.get("name"))));
+            field.put("type", orEmpty(text(item.get("type"))));
+            field.put("expr", orEmpty(text(item.get("expr"))));
+            fields.add(field);
         }
-        String expression = text(config.get("expression"));
-        if (expression == null) {
-            throw new IllegalArgumentException("请填写计算表达式");
-        }
-        String type = text(config.get("type"));
-        if (type == null) {
-            throw new IllegalArgumentException("请选择计算结果类型");
-        }
-        String normalizedType = type.toUpperCase(Locale.ROOT);
-        if (!CAST_TYPES.contains(normalizedType)) {
-            throw new IllegalArgumentException("不支持的计算结果类型：" + type);
-        }
-        for (ColumnMeta column : up) {
-            if (column.label().equals(alias)) {
-                throw new IllegalArgumentException("新列名 " + alias + " 与上游列重名");
+        if (fields.isEmpty()) {
+            String alias = text(config.get("alias"));
+            String expression = text(config.get("expression"));
+            if (alias != null || expression != null) {
+                Map<String, String> field = new LinkedHashMap<>();
+                field.put("name", orEmpty(alias));
+                field.put("type", orEmpty(text(config.get("type"))));
+                field.put("expr", orEmpty(expression));
+                fields.add(field);
             }
         }
+        return fields;
+    }
 
-        String translated = DevExpressionValidator.translate(expression, up);
+    private static String orEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private Plan calculate(Map<String, Object> config, String upstream, List<ColumnMeta> up) {
+        List<Map<String, String>> fields = calculateFields(config);
+        if (fields.isEmpty()) {
+            throw new IllegalArgumentException("请至少添加一个计算字段");
+        }
         List<ColumnMeta> columns = passThrough(up);
         List<String> expressions = passThroughExpressions(up);
-        // 统一外层 CAST：DDL 类型与 SELECT 类型一致，避免 INSERT 时隐式转换
-        expressions.add("CAST(" + translated + " AS " + normalizedType + ")");
-        columns.add(new ColumnMeta(columns.size() + 1, alias, normalizedType));
+        // 新列名既要避开上游列，也要避开同一批里前面的计算字段
+        Set<String> labels = new LinkedHashSet<>();
+        for (ColumnMeta column : up) {
+            labels.add(column.label());
+        }
+        for (Map<String, String> field : fields) {
+            String alias = field.get("name");
+            String expression = field.get("expr");
+            String type = field.get("type");
+            if (alias == null || alias.isBlank()) {
+                throw new IllegalArgumentException("请填写计算字段名称");
+            }
+            if (expression == null || expression.isBlank()) {
+                throw new IllegalArgumentException("计算字段 " + alias + " 缺少表达式");
+            }
+            if (type == null || type.isBlank()) {
+                throw new IllegalArgumentException("计算字段 " + alias + " 缺少类型");
+            }
+            String normalizedType = type.toUpperCase(Locale.ROOT);
+            if (!CAST_TYPES.contains(normalizedType)) {
+                throw new IllegalArgumentException("不支持的计算结果类型：" + type);
+            }
+            if (!labels.add(alias)) {
+                throw new IllegalArgumentException("新列名 " + alias + " 与上游列重名");
+            }
+            String translated = DevExpressionValidator.translate(expression, up);
+            // 统一外层 CAST：DDL 类型与 SELECT 类型一致，避免 INSERT 时隐式转换
+            expressions.add("CAST(" + translated + " AS " + normalizedType + ")");
+            columns.add(new ColumnMeta(columns.size() + 1, alias, normalizedType));
+        }
         return new Plan(columns, select(upstream, "ROW_NUMBER() OVER (ORDER BY up.\"ORD\")", expressions, null),
                 List.of());
     }

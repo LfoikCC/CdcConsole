@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import NodeDrawer from './NodeDrawer.vue'
+import ComputedFieldDialog from '../bi/ComputedFieldDialog.vue'
 import { components } from '../ui'
 import { api } from '../../api'
 
@@ -72,17 +73,48 @@ describe('NodeDrawer', () => {
     expect(config.aggregates).toEqual([])
   })
 
-  it('renders the calculate form with the upstream columns as a hint', async () => {
+  it('shows the calculate list and folds the legacy single field into it', async () => {
     const wrapper = mountDrawer({
       id: 'n2',
       type: 'OPERATOR',
       name: '添加计算列',
-      config: { operator: 'CALCULATE', alias: '', expression: '', type: 'DECIMAL(38,10)' }
+      config: { operator: 'CALCULATE', alias: '含税金额', expression: 'amount * 1.13', type: 'DOUBLE' }
     })
 
-    expect(wrapper.text()).toContain('新列名')
-    expect(wrapper.text()).toContain('id、amount、status')
-    expect(wrapper.text()).toContain('DECIMAL(38,10)')
+    expect(wrapper.text()).toContain('添加计算字段')
+    expect(wrapper.text()).toContain('已有计算字段（1）')
+    expect(wrapper.text()).toContain('含税金额')
+    expect(wrapper.text()).toContain('DOUBLE')
+    // 展开的那条直接显示表达式，不用再点开
+    expect(wrapper.find('.nd-calc-expr').text()).toBe('amount * 1.13')
+  })
+
+  it('collects calculated fields from the shared dialog', async () => {
+    const wrapper = mountDrawer({
+      id: 'n2',
+      type: 'OPERATOR',
+      name: '添加计算列',
+      config: { operator: 'CALCULATE', fields: [] }
+    })
+
+    expect(wrapper.text()).toContain('还没有计算字段')
+
+    await wrapper.findAll('button').find(button => button.text() === '添加计算字段').trigger('click')
+    const dialog = wrapper.findComponent(ComputedFieldDialog)
+    expect(dialog.props('modelValue')).toBe(true)
+    // 数据流只给执行引擎支持的函数与 CAST 类型
+    expect(dialog.props('functions').map(item => item.name)).toContain('NOW')
+    expect(dialog.props('functions').map(item => item.name)).not.toContain('SUM')
+    expect(dialog.props('typeOptions').map(item => item.value)).toContain('TIMESTAMP')
+
+    await dialog.vm.$emit('submit', { index: null, name: '更新时间', type: 'TIMESTAMP', expr: 'NOW()' })
+    await flushPromises()
+    await wrapper.find('.nd-foot .btn-primary').trigger('click')
+
+    expect(wrapper.emitted('apply')[0][0].config).toEqual({
+      operator: 'CALCULATE',
+      fields: [{ name: '更新时间', type: 'TIMESTAMP', expr: 'NOW()' }]
+    })
   })
 
   it('adds join keys from both upstreams', async () => {
