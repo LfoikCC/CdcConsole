@@ -8,6 +8,10 @@ vi.mock('../../chartStyle', () => ({
   createChart: () => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), getDom: () => null }),
   chartStyle: () => ({ color: [], tooltip: {}, legend: {}, grid: { left: 16, right: 16, top: 16, bottom: 16 } }),
   GRID_BOTTOM_WITH_LEGEND: 32,
+  GRID_TOP_WITH_LEGEND: 32,
+  GRID_SIDE_WITH_LEGEND: 84,
+  LEGEND_BOTTOM: 4,
+  LEGEND_TOP: 4,
   chartAxis: () => ({})
 }))
 
@@ -533,11 +537,166 @@ describe('CardEditor', () => {
     const wrapper = mountEditor(card)
     await flushPromises()
 
-    const labelRow = wrapper.findAll('.bi-toggle-row').find(row => row.text().includes('数据标签'))
-    await labelRow.trigger('click')
+    const findLabelRow = () => wrapper.findAll('.bi-toggle-row').find(row => row.text().includes('显示标签'))
+    await findLabelRow().trigger('click')
     expect(card.config.showLabel).toBe(true)
-    await labelRow.trigger('click')
+    // changed() 会重渲染，重新取一次节点
+    await findLabelRow().trigger('click')
     expect(card.config.showLabel).toBe(false)
+  })
+
+  it('shows bar style options for bar cards under a shared 样式 group', async () => {
+    const card = { type: 'bar', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    const group = wrapper.findAll('.bi-prop-head').find(item => item.text().trim() === '样式')
+    expect(group.exists()).toBe(true)
+    // 分组默认展开，四个可配置项都在
+    expect(group.attributes('aria-expanded')).toBe('true')
+    const text = wrapper.find('.bi-ce-visual').text()
+    expect(text).toContain('柱子颜色')
+    expect(text).toContain('圆角半径')
+    expect(text).toContain('柱子宽度')
+    expect(text).toContain('渐变填充')
+  })
+
+  it('offers legend and label groups with the four new options', async () => {
+    const card = { type: 'bar', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    const heads = wrapper.findAll('.bi-prop-head')
+    expect(heads.some(h => h.text().includes('图例'))).toBe(true)
+    expect(heads.some(h => h.text().includes('数据标签'))).toBe(true)
+    const text = wrapper.find('.bi-ce-visual').text()
+    expect(text).toContain('图例位置')
+    expect(text).toContain('一行显示')
+    expect(text).toContain('标签位置')
+    expect(text).toContain('允许重叠')
+  })
+
+  it('offers the right style group for each chart type', async () => {
+    const make = (type) => mountEditor({
+      type, title: '图', datasetId: 7,
+      config: { dimensions: [], metrics: [], filters: [], limit: 100 }
+    })
+    const groupText = async (type) => {
+      const w = make(type)
+      await flushPromises()
+      return w.find('.bi-ce-visual').text()
+    }
+    // 所有图表只有一个「样式」分组，内部按类型给对应项
+    for (const type of ['bar', 'hbar', 'stack', 'line', 'area', 'pie', 'funnel', 'scatter']) {
+      expect(await groupText(type)).toContain('样式')
+    }
+    // 柱/条/堆积有柱子项，没有线条项
+    for (const type of ['bar', 'hbar', 'stack']) {
+      const text = await groupText(type)
+      expect(text).toContain('柱子颜色')
+      expect(text).not.toContain('线条颜色')
+    }
+    // 折线/面积有线条项，没有柱子项；面积独有填充透明度
+    for (const type of ['line', 'area']) {
+      const text = await groupText(type)
+      expect(text).toContain('线条颜色')
+      expect(text).not.toContain('柱子颜色')
+    }
+    expect(await groupText('area')).toContain('填充透明度')
+    // 组合图同一个分组里同时有柱子和线条，用小标题区分
+    const combo = await groupText('combo')
+    expect(combo).toContain('柱子')
+    expect(combo).toContain('线条')
+    expect(combo).toContain('柱子颜色')
+    expect(combo).toContain('线条颜色')
+    // 饼/漏斗/散点各自的项
+    expect(await groupText('pie')).toContain('饼图大小')
+    expect(await groupText('funnel')).toContain('层间距')
+    expect(await groupText('scatter')).toContain('点大小')
+  })
+
+  it('offers one 样式 group for KPI with value and label sections', async () => {
+    const w = mountEditor({
+      type: 'kpi', title: '指标', datasetId: 7,
+      config: { dimensions: [], metrics: [{ column: 'amount', agg: 'SUM' }], filters: [], limit: 100 }
+    })
+    await flushPromises()
+    const text = w.find('.bi-ce-visual').text()
+    // 只有一个「样式」分组，内部用「数值」「标签」小标题
+    expect(text).toContain('样式')
+    expect(text).toContain('数值')
+    expect(text).toContain('标签')
+    expect(text).toContain('对齐方式')
+    expect(text).toContain('数值字号')
+    expect(text).toContain('标签位置')
+    expect(text).not.toContain('图例位置')
+    expect(text).not.toContain('柱形')
+    // 不出现按图表类型拆分的旧分组名
+    expect(text).not.toContain('数值样式')
+    expect(text).not.toContain('标签样式')
+  })
+
+  it('writes chart style options into config', async () => {
+    const w = mountEditor({
+      type: 'line', title: '图', datasetId: 7,
+      config: { dimensions: [], metrics: [], filters: [], limit: 100 }
+    })
+    await flushPromises()
+    const smooth = w.findAll('.bi-toggle-row').find(r => r.text().includes('平滑曲线'))
+    await smooth.trigger('click')
+    expect(w.props('card').config.lineSmooth).toBe(true)
+  })
+
+  it('keeps the label group but hides the legend group for scatter', async () => {
+    const card = { type: 'scatter', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+    const text = wrapper.find('.bi-ce-visual').text()
+    expect(text).not.toContain('图例位置')
+    expect(text).toContain('标签位置')
+    expect(text).toContain('允许重叠')
+  })
+
+  it('writes the four new options into config', async () => {
+    const card = { type: 'bar', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    // 一行显示默认开，点一次关
+    const single = wrapper.findAll('.bi-toggle-row').find(r => r.text().includes('一行显示'))
+    await single.trigger('click')
+    expect(card.config.legendSingleLine).toBe(false)
+    // 允许重叠默认开，点一次关
+    const overlap = wrapper.findAll('.bi-toggle-row').find(r => r.text().includes('允许重叠'))
+    await overlap.trigger('click')
+    expect(card.config.labelOverlap).toBe(false)
+    // 两个位置下拉写回 config（取第一项以外的选项）
+    const selects = wrapper.findAll('.bi-ce-visual .select-trigger')
+    expect(selects.length).toBeGreaterThanOrEqual(2)
+    await selects[0].trigger('click')
+    await flushPromises()
+    const opts = wrapper.findAll('.select-popover [role="option"]')
+    await opts.find(o => o.text() === '靠上居中').trigger('click')
+    expect(card.config.legendPosition).toBe('top')
+  })
+
+  it('does not show bar style options for a line card', async () => {
+    const card = { type: 'line', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+    expect(wrapper.find('.bi-ce-visual').text()).not.toContain('柱形样式')
+  })
+
+  it('toggles bar gradient from the style group', async () => {
+    const card = { type: 'bar', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: 100 } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    const gradientRow = wrapper.findAll('.bi-toggle-row').find(row => row.text().includes('渐变填充'))
+    await gradientRow.trigger('click')
+    expect(card.config.barGradient).toBe(true)
+    await gradientRow.trigger('click')
+    expect(card.config.barGradient).toBe(false)
   })
 
   it('lists computed fields and edits them from the formula button', async () => {
@@ -603,21 +762,44 @@ describe('CardEditor 字段排序与上限', () => {
     expect(card.config.dimensions.map(item => item.column)).toEqual(['amount', 'status'])
   })
 
-  it('treats an empty row limit as unlimited', async () => {
+  it('moves the row limit out of properties into a button beside 维度', async () => {
     const card = { type: 'bar', title: '图', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: MAX_LIMIT } }
     const wrapper = mountEditor(card)
     await flushPromises()
 
-    const input = wrapper.find('.bi-ce-visual input[type="number"]')
-    expect(input.attributes('placeholder')).toBe('不限制')
-    expect(input.element.value).toBe('')
+    // 属性面板里不再有「最多显示行数」
+    expect(wrapper.find('.bi-ce-visual').text()).not.toContain('最多显示行数')
+    // 维度标题旁多了「显示数量」按钮，默认不限制（按钮上不显示数字）
+    const btn = wrapper.find('.bi-limit-btn')
+    expect(btn.exists()).toBe(true)
+    expect(btn.attributes('title')).toBe('显示数量')
+    expect(btn.find('.bi-limit-btn-value').exists()).toBe(false)
 
+    // 点开浮层，改成一个有限值
+    await btn.trigger('click')
+    await flushPromises()
+    const pop = wrapper.find('.bi-limit-pop')
+    expect(pop.exists()).toBe(true)
+    expect(pop.text()).toContain('显示数量')
+    const input = pop.find('input[type="number"]')
     await input.setValue('50')
     expect(card.config.limit).toBe(50)
+    // 按钮上回显当前值
+    expect(wrapper.find('.bi-limit-btn-value').text()).toBe('50')
 
-    // 清空又回到「不限制」
-    await input.setValue('')
+    // 清空又回到「不限制」（changed() 会重渲染，重新取一次 input）
+    const freshInput = wrapper.find('.bi-limit-pop').find('input[type="number"]')
+    await freshInput.setValue('')
     expect(card.config.limit).toBe(MAX_LIMIT)
+    expect(wrapper.find('.bi-limit-btn-value').exists()).toBe(false)
+  })
+
+  it('does not leak the row limit into table properties either', async () => {
+    const card = { type: 'table', title: '表', datasetId: 7, config: { dimensions: [], metrics: [], filters: [], limit: MAX_LIMIT } }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+    expect(wrapper.find('.bi-ce-visual').text()).not.toContain('最多显示行数')
+    expect(wrapper.find('.bi-limit-btn').exists()).toBe(true)
   })
 
   it('removes a field straight from the pill', async () => {
@@ -688,6 +870,7 @@ describe('CardEditor 字段排序与上限', () => {
     await rowFor('竖线分隔').trigger('click')
     expect(card.config.gridLines).toBe(false)
   })
+
 
   it('clears the insertion slot once the pointer leaves the zone', async () => {
     const card = {

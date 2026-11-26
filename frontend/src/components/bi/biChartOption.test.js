@@ -17,6 +17,46 @@ describe('biChartOption', () => {
     expect(option.legend.show).toBe(false)
   })
 
+  it('keeps the original bar look when no style options are set', () => {
+    const option = chartOptionFor(barCard, data)
+    expect(option.series[0].barMaxWidth).toBe(28)
+    expect(option.series[0].itemStyle.borderRadius).toBe(0)
+    // 未选颜色主题时走主题调色板，不写死色值
+    expect(typeof option.series[0].itemStyle.color).toBe('string')
+  })
+
+  it('applies bar color theme, radius, width and gradient from config', () => {
+    const card = { type: 'bar', config: { ...barCard.config, barColor: '#00b42a', barRadius: 8, barWidth: 40, barGradient: true } }
+    const option = chartOptionFor(card, data)
+    const style = option.series[0].itemStyle
+    expect(option.series[0].barMaxWidth).toBe(40)
+    expect(style.borderRadius).toEqual([8, 8, 0, 0])
+    expect(style.color).toMatchObject({ type: 'linear' })
+    expect(style.color.colorStops[0].color).toBe('#00b42a')
+    expect(style.color.colorStops[1].color).toContain('rgba(')
+  })
+
+  it('clamps bar style values into a safe range', () => {
+    const card = { type: 'bar', config: { ...barCard.config, barRadius: 999, barWidth: -5 } }
+    const option = chartOptionFor(card, data)
+    expect(option.series[0].itemStyle.borderRadius).toEqual([20, 20, 0, 0])
+    expect(option.series[0].barMaxWidth).toBe(8)
+  })
+
+  it('keeps bar styling off line series in a combo chart', () => {
+    const card = { type: 'combo', config: { ...barCard.config, barColor: '#ff7d00', barRadius: 6 } }
+    const option = chartOptionFor(card, data)
+    expect(option.series[0].itemStyle.borderRadius).toEqual([6, 6, 0, 0])
+    // 第二条是折线，不该带上柱子的圆角
+    expect(option.series[1].itemStyle).toBeUndefined()
+  })
+
+  it('reverses the radius direction for horizontal bars', () => {
+    const card = { type: 'hbar', config: { barRadius: 6 } }
+    const option = chartOptionFor(card, data)
+    expect(option.series[0].itemStyle.borderRadius).toEqual([0, 6, 6, 0])
+  })
+
   it('hides the legend for a single-series chart', () => {
     const option = chartOptionFor({ type: 'line' }, { columns: ['region', '销售额'], rows: [['华东', 1200.5]] })
     expect(option.legend.show).toBe(false)
@@ -207,6 +247,132 @@ describe('biChartOption', () => {
 
     expect(option.yAxis[0].axisLabel.formatter(1234.5)).toBe('1,234.5 元')
     expect(option.series[0].tooltip.valueFormatter(1234.5)).toBe('1,234.5 元')
+  })
+
+  it('positions the legend on four sides and insets the grid accordingly', () => {
+    const base = { ...barCard.config, showLegend: true }
+    const bottom = chartOptionFor({ type: 'bar', config: base }, data)
+    expect(bottom.legend.bottom).toBe(4)
+    expect(bottom.grid.bottom).toBe(32)
+
+    const top = chartOptionFor({ type: 'bar', config: { ...base, legendPosition: 'top' } }, data)
+    expect(top.legend.top).toBe(4)
+    expect(top.legend.bottom).toBeUndefined()
+    expect(top.grid.top).toBe(32)
+    expect(top.grid.bottom).toBe(16)
+
+    const left = chartOptionFor({ type: 'bar', config: { ...base, legendPosition: 'left' } }, data)
+    expect(left.legend.left).toBe(8)
+    expect(left.legend.orient).toBe('vertical')
+    expect(left.grid.left).toBe(84)
+
+    const right = chartOptionFor({ type: 'bar', config: { ...base, legendPosition: 'right' } }, data)
+    expect(right.legend.right).toBe(8)
+    expect(right.grid.right).toBe(84)
+  })
+
+  it('keeps the legend on one line by default and wraps when disabled', () => {
+    const base = { ...barCard.config, showLegend: true }
+    expect(chartOptionFor({ type: 'bar', config: base }, data).legend.type).toBe('scroll')
+    const plain = chartOptionFor({ type: 'bar', config: { ...base, legendSingleLine: false } }, data)
+    expect(plain.legend.type).toBe('plain')
+    expect(plain.legend.width).toBe('92%')
+    const plainLeft = chartOptionFor({ type: 'bar', config: { ...base, legendSingleLine: false, legendPosition: 'left' } }, data)
+    expect(plainLeft.legend.height).toBe('70%')
+  })
+
+  it('maps label positions and honors overlap preference', () => {
+    const axis = (extra) => chartOptionFor({ type: 'bar', config: { ...barCard.config, showLabel: true, ...extra } }, data).series[0]
+    expect(axis({}).label.position).toBe('top')
+    expect(axis({ labelPosition: 'inside' }).label.position).toBe('inside')
+    expect(axis({ labelPosition: 'insideCenter' }).label.position).toBe('insideCenter')
+    expect(axis({ labelPosition: 'insideLeft' }).label.position).toBe('insideBottom')
+    expect(axis({}).labelLayout.hideOverlap).toBe(false)
+    expect(axis({ labelOverlap: false }).labelLayout.hideOverlap).toBe(true)
+    // 条形图默认挂右侧
+    const hbar = chartOptionFor({ type: 'hbar', config: { showLabel: true } }, data).series[0]
+    expect(hbar.label.position).toBe('right')
+    expect(hbar.label.position).not.toBe('top')
+  })
+
+  it('applies label settings to pie, funnel and scatter without changing their defaults', () => {
+    const pie = (extra) => chartOptionFor({ type: 'pie', config: extra }, data).series[0]
+    expect(pie({}).label.position).toBeUndefined() // 饼图默认位置交给 ECharts
+    expect(pie({}).avoidLabelOverlap).toBe(true)
+    expect(pie({ labelOverlap: true }).avoidLabelOverlap).toBe(false)
+    expect(pie({ labelPosition: 'inside' }).label.position).toBe('inside')
+
+    const funnel = (extra) => chartOptionFor({ type: 'funnel', config: extra }, data).series[0]
+    expect(funnel({}).label.position).toBe('inside') // 漏斗缺省仍 inside
+    expect(funnel({ labelPosition: 'outside' }).label.position).toBe('top')
+
+    const scatter = (extra) => chartOptionFor({ type: 'scatter', config: { showLabel: true, ...extra } }, data).series[0]
+    expect(scatter({}).label.position).toBe('right') // 缺省仍靠右，老卡片外观不变
+    expect(scatter({ labelOverlap: false }).labelLayout.hideOverlap).toBe(true)
+    // 散点没有图例
+    expect(chartOptionFor({ type: 'scatter', config: {} }, data).legend.show).toBe(false)
+  })
+
+  it('applies line style to line, area and combo line series', () => {
+    const cfg = { ...barCard.config, lineColor: '#00b42a', lineWidth: 4, lineSmooth: true, symbolMode: 'show' }
+    const line = chartOptionFor({ type: 'line', config: cfg }, data).series[0]
+    expect(line.lineStyle).toMatchObject({ color: '#00b42a', width: 4 })
+    expect(line.itemStyle.color).toBe('#00b42a')
+    expect(line.smooth).toBe(true)
+    expect(line.showSymbol).toBe(true)
+
+    const area = chartOptionFor({ type: 'area', config: { ...cfg, areaOpacity: 0.5 } }, data).series[0]
+    expect(area.areaStyle.opacity).toBe(0.5)
+    expect(area.lineStyle.width).toBe(4)
+
+    // combo 第二条线也吃线样式，第一条柱仍走柱形样式
+    const combo = chartOptionFor({ type: 'combo', config: cfg }, data)
+    expect(combo.series[0].type).toBe('bar')
+    expect(combo.series[0].itemStyle.borderRadius).toBe(0)
+    expect(combo.series[1].lineStyle.color).toBe('#00b42a')
+
+    // 缺省保持原样
+    const plain = chartOptionFor({ type: 'line', config: barCard.config }, data).series[0]
+    expect(plain.lineStyle).toBeUndefined()
+    expect(plain.smooth).toBe(false)
+    expect(plain.areaStyle).toBeUndefined()
+  })
+
+  it('lets symbol mode override the auto visibility', () => {
+    const many = { columns: ['x', 'v'], rows: Array.from({ length: 20 }, (_, i) => ['r' + i, i]) }
+    expect(chartOptionFor({ type: 'line', config: {} }, many).series[0].showSymbol).toBe(false)
+    expect(chartOptionFor({ type: 'line', config: { symbolMode: 'show' } }, many).series[0].showSymbol).toBe(true)
+    expect(chartOptionFor({ type: 'line', config: { symbolMode: 'hide' } }, data).series[0].showSymbol).toBe(false)
+  })
+
+  it('applies pie and funnel styles without changing their defaults', () => {
+    const pie = (config) => chartOptionFor({ type: 'pie', config }, data).series[0]
+    expect(pie({}).radius).toEqual(['42%', '68%'])
+    expect(pie({}).emphasis.label.show).toBe(true)
+    expect(pie({ pieRadiusScale: 'compact' }).radius).toEqual(['34%', '56%'])
+    expect(pie({ pieDonut: false }).radius).toEqual(['0%', '68%'])
+    expect(pie({ pieEmphasis: false }).emphasis.label.show).toBe(false)
+
+    const funnel = (config) => chartOptionFor({ type: 'funnel', config }, data).series[0]
+    expect(funnel({}).sort).toBe('descending')
+    expect(funnel({}).gap).toBe(2)
+    expect(funnel({}).minSize).toBe('18%')
+    expect(funnel({}).itemStyle.borderWidth).toBe(0)
+    expect(funnel({ funnelSort: 'ascending', funnelGap: 5, funnelMinSize: 30, funnelBorder: true })).toMatchObject({
+      sort: 'ascending', gap: 5, minSize: '30%'
+    })
+    expect(funnel({ funnelSort: 'ascending', funnelBorder: true }).itemStyle.borderWidth).toBe(1)
+  })
+
+  it('applies scatter style with defaults unchanged', () => {
+    const scatter = (config) => chartOptionFor({ type: 'scatter', config }, data).series[0]
+    expect(scatter({}).symbolSize).toBe(9)
+    expect(scatter({}).itemStyle).toBeUndefined()
+    expect(scatter({}).label.fontSize).toBe(10)
+    const styled = scatter({ scatterColor: '#f53f3f', scatterSymbolSize: 15, scatterLabelSize: 13 })
+    expect(styled.symbolSize).toBe(15)
+    expect(styled.itemStyle.color).toBe('#f53f3f')
+    expect(styled.label.fontSize).toBe(13)
   })
 
   it('reads kpi values and formats numbers', () => {

@@ -210,6 +210,123 @@ export const TABLE_HEADER_TONES = [
   { value: 'brand', label: '品牌浅色' }
 ]
 
+
+/** 柱状图主色：auto 跟随主题令牌色，其余是固定预设色。 */
+export const BAR_COLOR_THEMES = [
+  { value: 'auto', label: '跟随主题' },
+  { value: '#4e6ef2', label: '科技蓝' },
+  { value: '#00b8d9', label: '清爽青' },
+  { value: '#00b42a', label: '生机绿' },
+  { value: '#ff7d00', label: '活力橙' },
+  { value: '#7c5cf0', label: '优雅紫' },
+  { value: '#f53f3f', label: '热情红' }
+]
+
+/** 柱形样式可调范围。柱宽是 ECharts 的 barMaxWidth（px）。 */
+export const BAR_RADIUS_MIN = 0
+export const BAR_RADIUS_MAX = 20
+export const BAR_WIDTH_MIN = 8
+export const BAR_WIDTH_MAX = 80
+export const BAR_WIDTH_DEFAULT = 28
+
+/** 图例位置：四边居中，默认靠下（与现有外观一致）。 */
+export const LEGEND_POSITIONS = [
+  { value: 'bottom', label: '靠下居中' },
+  { value: 'top', label: '靠上居中' },
+  { value: 'left', label: '靠左居中' },
+  { value: 'right', label: '靠右居中' }
+]
+
+/**
+ * 数据标签位置：值直接映射 ECharts 的 label.position。
+ * outside 在直角图按方向落到 top/right，在饼/散点落到外部默认。
+ */
+export const LABEL_POSITIONS = [
+  { value: 'outside', label: '数据标签外' },
+  { value: 'inside', label: '数据标签内' },
+  { value: 'insideCenter', label: '内部居中' },
+  { value: 'insideLeft', label: '轴内侧' }
+]
+
+/* ── 折线 / 面积 / 组合图的线样式 ── */
+export const SYMBOL_MODES = [
+  { value: 'auto', label: '自动' },
+  { value: 'show', label: '显示数据点' },
+  { value: 'hide', label: '隐藏数据点' }
+]
+export const LINE_WIDTH_MIN = 1
+export const LINE_WIDTH_MAX = 8
+
+/* ── 饼图样式 ── */
+export const PIE_RADIUS_SCALES = [
+  { value: 'auto', label: '自适应' },
+  { value: 'compact', label: '紧凑' },
+  { value: 'large', label: '放大' }
+]
+
+/* ── 漏斗样式 ── */
+export const FUNNEL_SORTS = [
+  { value: 'descending', label: '从大到小' },
+  { value: 'ascending', label: '从小到大' },
+  { value: 'none', label: '不排序' }
+]
+export const FUNNEL_GAP_MIN = 0
+export const FUNNEL_GAP_MAX = 20
+export const FUNNEL_MINSIZE_MIN = 0
+export const FUNNEL_MINSIZE_MAX = 60
+
+/* ── 散点样式 ── */
+export const SCATTER_SIZE_MIN = 4
+export const SCATTER_SIZE_MAX = 30
+
+/* ── 指标卡样式 ── */
+export const KPI_ALIGNS = [
+  { value: 'left', label: '左对齐' },
+  { value: 'center', label: '居中' },
+  { value: 'right', label: '右对齐' }
+]
+export const KPI_WEIGHTS = [
+  { value: '400', label: '常规' },
+  { value: '500', label: '中等' },
+  { value: '600', label: '加粗' },
+  { value: '700', label: '特粗' }
+]
+export const KPI_LABEL_POSITIONS = [
+  { value: 'bottom', label: '数值下方' },
+  { value: 'top', label: '数值上方' }
+]
+export const KPI_VALUE_SIZE_MIN = 12
+export const KPI_VALUE_SIZE_MAX = 72
+export const KPI_LABEL_SIZE_MIN = 9
+export const KPI_LABEL_SIZE_MAX = 24
+export const KPI_GAP_MIN = 0
+export const KPI_GAP_MAX = 24
+
+/**
+ * 指标卡视觉样式归一化：老卡片没有这些键时全部走现状默认值。
+ *
+ * <p>只管视觉（对齐/字号/颜色/字重/标签），前后缀与单位属于数据格式，
+ * 继续由 formatMetricValue 处理，不在样式层重复。
+ */
+export function kpiStyle(config = {}) {
+  const num = (value, min, max, fallback) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback
+  }
+  const pick = (list, value, fallback) => list.some(item => item.value === value) ? value : fallback
+  const color = (value) => BAR_COLOR_THEMES.some(item => item.value === value && item.value !== 'auto') ? value : null
+  return {
+    align: pick(KPI_ALIGNS, config.kpiAlign, 'left'),
+    valueSize: num(config.kpiValueSize, KPI_VALUE_SIZE_MIN, KPI_VALUE_SIZE_MAX, 30),
+    valueWeight: pick(KPI_WEIGHTS, config.kpiValueWeight, '600'),
+    valueColor: color(config.kpiValueColor),
+    labelPosition: pick(KPI_LABEL_POSITIONS, config.kpiLabelPosition, 'bottom'),
+    labelSize: num(config.kpiLabelSize, KPI_LABEL_SIZE_MIN, KPI_LABEL_SIZE_MAX, 11.5),
+    labelColor: color(config.kpiLabelColor),
+    labelGap: num(config.kpiLabelGap, KPI_GAP_MIN, KPI_GAP_MAX, 6)
+  }
+}
+
 /**
  * 表格卡片外观配置的归一化。
  *

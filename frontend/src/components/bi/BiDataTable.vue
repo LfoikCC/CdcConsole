@@ -25,6 +25,8 @@ const boxClass = computed(() => ({
   'is-comfortable': look.value.density === 'comfortable',
   'is-flat': !look.value.gridLines,
   'is-striped': look.value.striped,
+  // 看板数据表固定走参考风格（独立主题，不依赖全站 --table-* 令牌）
+  'is-table-ref': true,
   'is-wrap': look.value.wrap,
   'is-resizing': dragging.value != null
 }))
@@ -366,7 +368,7 @@ function display(value, columnIndex) {
             <td v-if="showIndex" class="bi-td-index">{{ rowOffset + index + 1 }}</td>
             <td v-for="(value, columnIndex) in row" :key="columnIndex"
                 :title="cell(value) === '—' ? '' : cell(value)"
-                :class="{ 'mono': !numeric.has(columnIndex), 'is-num': numeric.has(columnIndex), 'is-blank': cell(value) === '—' }">
+                :class="{ 'is-num': numeric.has(columnIndex), 'is-blank': cell(value) === '—' }">
               {{ display(value, columnIndex) }}
             </td>
           </tr>

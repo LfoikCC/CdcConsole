@@ -8,16 +8,20 @@ import * as echarts from 'echarts'
  */
 const DEFAULT_RENDERER = 'svg'
 
-/** 图例贴在容器底部的位置。 */
+/** 图例贴在容器四边的位置。 */
 export const LEGEND_BOTTOM = 4
+export const LEGEND_TOP = 4
 
 /**
- * 绘图区底边在图例之上的高度。
+ * 绘图区各边在图例之上的高度。
  *
- * <p>图例单行高约 20px（贴在容器底 4px 处），再加上 8px 间距就是 32；
- * 打开图例时 grid.bottom 用它，关着的时候仍然是统一的 16。
+ * <p>图例单行高约 20px（贴边 4px），再加上 8px 间距就是 32；
+ * 打开图例时对应边用它，关着的时候仍然是统一的 16。
+ * 左右两侧图例竖排更宽，留 84 才不压住绘图区。
  */
 export const GRID_BOTTOM_WITH_LEGEND = LEGEND_BOTTOM + 28
+export const GRID_TOP_WITH_LEGEND = LEGEND_TOP + 28
+export const GRID_SIDE_WITH_LEGEND = 84
 
 export function createChart(element, renderer = DEFAULT_RENDERER) {
   const chart = echarts.init(element, null, {

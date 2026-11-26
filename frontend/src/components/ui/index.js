@@ -62,14 +62,14 @@ export const CdcInputNumber = defineComponent({ inheritAttrs: false, props: { ..
     onInput: e => emit('update:modelValue', e.target.value === '' ? null : Number(e.target.value)), onChange: e => control(emit, e.target.value === '' ? null : Number(e.target.value)) }) })
 export const CdcOption = defineComponent({ props: { label: String, value: null, disabled: Boolean, brand: String }, setup: () => () => null })
 export const CdcSelect = defineComponent({
-  inheritAttrs: false, props: { ...modelProps, multiple: Boolean, clearable: Boolean, filterable: Boolean, placeholder: String }, emits: updateEvents,
+  inheritAttrs: false, props: { ...modelProps, multiple: Boolean, clearable: Boolean, filterable: Boolean, placeholder: String, compact: Boolean }, emits: updateEvents,
   setup(props, { slots, attrs, emit }) {
     const query = ref(''), open = ref(false), root = ref(), popup = ref(), position = ref({})
     function outside(event) { if (!root.value?.contains(event.target) && !popup.value?.contains(event.target)) open.value = false }
     function closeOnScroll(event) { if (!popup.value?.contains(event.target)) open.value = false }
     onMounted(() => { document.addEventListener('pointerdown', outside); window.addEventListener('scroll', closeOnScroll, true); window.addEventListener('resize', closeOnScroll) })
     onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); window.removeEventListener('scroll', closeOnScroll, true); window.removeEventListener('resize', closeOnScroll) })
-    watch(open, value => { if (value && root.value) { const box = root.value.getBoundingClientRect(); position.value = { position: 'fixed', left: `${Math.max(8, Math.min(box.left, innerWidth - Math.max(box.width,160) - 8))}px`, top: `${Math.max(8,Math.min(box.bottom + 4, innerHeight - 280))}px`, width: `${Math.max(box.width,160)}px`, right: 'auto', zIndex: 400 } } })
+    watch(open, value => { if (value && root.value) { const box = root.value.getBoundingClientRect(); const min = props.compact ? 132 : 160; position.value = { position: 'fixed', left: `${Math.max(8, Math.min(box.left, innerWidth - Math.max(box.width,min) - 8))}px`, top: `${Math.max(8,Math.min(box.bottom + 4, innerHeight - (props.compact ? 210 : 280)))}px`, width: `${Math.max(box.width,min)}px`, right: 'auto', zIndex: 400 } } })
     function options() { return nodes(slots.default?.()).filter(n => n.type === CdcOption).map(n => ({ ...n.props, content: n.children?.default })) }
     const selected = value => props.multiple ? (props.modelValue || []).includes(value) : props.modelValue === value
     function choose(option) {
@@ -84,7 +84,7 @@ export const CdcSelect = defineComponent({
         h('button', { class: 'select-trigger', type: 'button', disabled: props.disabled, title: labels.join('、') || props.placeholder, 'aria-label': attrs['aria-label'] || labels.join('、') || props.placeholder || '请选择', 'aria-expanded': open.value, 'aria-haspopup': 'listbox', onClick: () => { open.value = !open.value; query.value = '' },
           onKeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); open.value = false } if (['ArrowDown','ArrowUp'].includes(e.key)) { e.preventDefault(); open.value = true; nextTick(() => { const choices=popup.value?.querySelectorAll('.select-list button:not(:disabled)'); (e.key==='ArrowUp'?choices?.[choices.length-1]:choices?.[0])?.focus() }) } } },
         [h('span', { class: ['select-value', !labels.length && 'dim'] }, chosen.length ? selection : props.placeholder || '请选择'), h(ChevronDown, { size: 12 })]),
-        open.value && h(Teleport, { to: 'body' }, h('div', { ref: popup, class: 'select-popover', style: position.value, onKeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); open.value = false; root.value.querySelector('.select-trigger').focus() } if (e.key === 'Tab') { open.value = false; root.value.querySelector('.select-trigger').focus() } } }, [
+        open.value && h(Teleport, { to: 'body' }, h('div', { ref: popup, class: ['select-popover', props.compact && 'compact'], style: position.value, onKeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); open.value = false; root.value.querySelector('.select-trigger').focus() } if (e.key === 'Tab') { open.value = false; root.value.querySelector('.select-trigger').focus() } } }, [
           props.filterable && h('input', { value: query.value, placeholder: '搜索', 'aria-label': '筛选选项', onInput: e => query.value = e.target.value }),
           h('div', { class: 'select-list', role: 'listbox', 'aria-multiselectable': props.multiple, onKeydown: e => { if (e.key === 'Escape') { open.value = false; root.value.querySelector('.select-trigger').focus() } if (['ArrowDown','ArrowUp'].includes(e.key)) { e.preventDefault(); const buttons = Array.from(e.currentTarget.querySelectorAll('button:not(:disabled)')); const index = buttons.indexOf(document.activeElement); buttons[(index + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus() } } }, [
             props.clearable && h('button', { type: 'button', onClick: () => { control(emit, props.multiple ? [] : ''); open.value = false } }, '清除选择'),

@@ -231,6 +231,30 @@ describe('BiDataTable 外观配置', () => {
     expect(style).toContain('--table-head-h: 40px')
     expect(style).toContain('--table-head-bg')
   })
+
+  it('看板数据表固定走参考风格', () => {
+    const wrap = (options) => mount(BiDataTable, { props: { data, options } })
+
+    // 有没有配置、配置里写了什么旧键，都固定带主题类
+    expect(wrap(undefined).find('.bi-table-box').classes()).toContain('is-table-ref')
+    expect(wrap({ tableTheme: 'standard' }).find('.bi-table-box').classes()).toContain('is-table-ref')
+    // 斑马纹仍然可用（参考图默认没有，用户开就生效）：偶数行才上色
+    const striped = wrap({ striped: true })
+    expect(striped.find('.bi-table-box').classes()).toContain('is-striped')
+    const rows = striped.findAll('tr.bi-row')
+    expect(rows[0].classes()).not.toContain('is-alt')
+    expect(rows[1].classes()).toContain('is-alt')
+  })
+
+  it('维度单元格用普通字体，数值仍右对齐', () => {
+    const wrapper = mount(BiDataTable, { props: { data, options: {} } })
+    const cells = wrapper.findAll('tr.bi-row')[0].findAll('td')
+
+    // 去掉等宽字体后，维度列不再挂 mono
+    expect(cells[0].classes()).not.toContain('mono')
+    expect(cells[1].classes()).toContain('is-num')
+    expect(cells[1].classes()).not.toContain('mono')
+  })
 })
 
 describe('BiDataTable 列宽与换行', () => {

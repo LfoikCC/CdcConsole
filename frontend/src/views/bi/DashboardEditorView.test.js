@@ -17,6 +17,10 @@ vi.mock('../../chartStyle', () => ({
   createChart: () => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(), getDom: () => null }),
   chartStyle: () => ({ color: [], tooltip: {}, legend: {}, grid: { left: 16, right: 16, top: 16, bottom: 16 } }),
   GRID_BOTTOM_WITH_LEGEND: 32,
+  GRID_TOP_WITH_LEGEND: 32,
+  GRID_SIDE_WITH_LEGEND: 84,
+  LEGEND_BOTTOM: 4,
+  LEGEND_TOP: 4,
   chartAxis: () => ({})
 }))
 

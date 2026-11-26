@@ -191,3 +191,75 @@ tbody tr:last-child > td { border-bottom:none; }
 .modal-foot { background:var(--card); border-radius:0 0 var(--radius-card) var(--radius-card); }
 .toast { border-radius:var(--radius-card); font-size:13px; box-shadow:var(--shadow-popover); }
 .alert-bar,.warning-callout { border-radius:var(--radius-control); font-size:13px; }
+
+/* ---------- 看板数据表：参考风格（独立主题） ----------
+   只作用于带 .is-table-ref 的数据表卡片，任务列表/告警表等其他表格不带这个类，
+   所以不碰全站 --table-* 令牌。直接写属性而不是改变量：密度类写的变量会被这里覆盖，
+   且内联的 --table-row-h 不会影响参考风格的行高。 */
+/* 局部覆盖表头底色：全局 --table-head-bg 有值，不在这里改掉的话兜底永远不生效。
+   属性面板选「浅灰/品牌浅色」时由盒子的内联令牌覆盖（内联优先级最高）。 */
+.bi-table-box.is-table-ref { --table-head-bg: #eef2f7; }
+.bi-table-box.is-table-ref .bi-table {
+  font-size: 13px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+}
+.bi-table-box.is-table-ref .bi-table th {
+  /* 用户配了表头高度就用配置值，没配用 34px */
+  height: var(--table-head-h, 34px);
+  padding: 0 12px;
+  background: var(--table-head-bg);
+  color: #33404d;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid #c9d4e0;
+  /* 吸顶时竖线不被裁掉 */
+  background-clip: padding-box;
+}
+.bi-table-box.is-table-ref .bi-table td {
+  height: 36px;
+  padding: 0 12px;
+  /* td 自己有 font-size 规则，不继承 .bi-table，这里要显式给 */
+  font-size: 13px;
+  color: #2b3440;
+  border-bottom: 1px solid #eef1f5;
+  background-clip: padding-box;
+}
+/* 完整网格竖线：每列都画，末列由外层边框收口 */
+.bi-table-box.is-table-ref .bi-table th,
+.bi-table-box.is-table-ref .bi-table td { border-right: 1px solid #e9edf3; }
+.bi-table-box.is-table-ref .bi-table th:last-child,
+.bi-table-box.is-table-ref .bi-table td:last-child { border-right: 0; }
+/* 属性面板里关掉「竖线分隔」时仍然有效 */
+.bi-table-box.is-table-ref.is-flat .bi-table th,
+.bi-table-box.is-table-ref.is-flat .bi-table td { border-right-color: transparent; }
+/* 末行不画横线（与标准风格保持一致） */
+.bi-table-box.is-table-ref .bi-table tbody tr:last-child td { border-bottom: 0; }
+.bi-table-box.is-table-ref .bi-table tbody tr.bi-row:hover > td { background: #f5f8fb; }
+.bi-table-box.is-table-ref .bi-table td.bi-td-index { color: #8a95a3; }
+/* 开了自动换行就交给内容撑高，别用固定行高把文字挤在上下边 */
+.bi-table-box.is-table-ref.is-wrap .bi-table td {
+  height: auto;
+  padding: 8px 12px;
+  line-height: 1.5;
+}
+
+/* 暗色：结构不变，只换深色令牌 */
+[data-theme="dark"] .bi-table-box.is-table-ref { --table-head-bg: #24313b; }
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table th {
+  background: var(--table-head-bg);
+  color: #c7d2dc;
+  border-bottom-color: #3a4a56;
+}
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table td {
+  color: #d5dde5;
+  border-bottom-color: #28353f;
+}
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table th,
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table td { border-right-color: #2f3d48; }
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table th:last-child,
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table td:last-child { border-right: 0; }
+[data-theme="dark"] .bi-table-box.is-table-ref.is-flat .bi-table th,
+[data-theme="dark"] .bi-table-box.is-table-ref.is-flat .bi-table td { border-right-color: transparent; }
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table tbody tr:last-child td { border-bottom: 0; }
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table tbody tr.bi-row:hover > td { background: #22303a; }
+[data-theme="dark"] .bi-table-box.is-table-ref .bi-table td.bi-td-index { color: #7f8c99; }

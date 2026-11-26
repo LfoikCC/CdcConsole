@@ -5,7 +5,12 @@ import { api } from '../../api'
 import { CdcMessage } from '../ui/feedback'
 import { dashboardConditions } from './biFilters'
 import {
-  AGG_FUNCTIONS, AXIS_TYPES, CARD_TYPES, CHART_TYPES, COMPARATORS, COMPUTED_TYPES, DATASET_LABELS,
+  AGG_FUNCTIONS, AXIS_TYPES, BAR_COLOR_THEMES, BAR_WIDTH_MIN, BAR_WIDTH_MAX, BAR_WIDTH_DEFAULT,
+  LABEL_POSITIONS, LEGEND_POSITIONS, LINE_WIDTH_MIN, LINE_WIDTH_MAX, SYMBOL_MODES, PIE_RADIUS_SCALES,
+  FUNNEL_SORTS, FUNNEL_GAP_MIN, FUNNEL_GAP_MAX, FUNNEL_MINSIZE_MIN, FUNNEL_MINSIZE_MAX,
+  SCATTER_SIZE_MIN, SCATTER_SIZE_MAX, KPI_ALIGNS, KPI_WEIGHTS, KPI_LABEL_POSITIONS,
+  KPI_VALUE_SIZE_MIN, KPI_VALUE_SIZE_MAX, KPI_LABEL_SIZE_MIN, KPI_LABEL_SIZE_MAX, KPI_GAP_MIN, KPI_GAP_MAX,
+  BAR_RADIUS_MIN, BAR_RADIUS_MAX, CARD_TYPES, CHART_TYPES, COMPARATORS, COMPUTED_TYPES, DATASET_LABELS,
   COUNT_UNITS, CURRENCIES, FORMAT_PRECISIONS, FORMAT_TYPES, MAX_LIMIT, NO_AGG, cardRequirement,
   computedFields, filterLabel, formatMetricValue, metricFormat, metricFormatLabel, metricLimit,
   TABLE_HEADER_MAX, TABLE_HEADER_MIN, TABLE_HEADER_TONES
@@ -313,24 +318,24 @@ function closeMenu() {
 
 // 菜单里可能还开着下拉弹层：滚动弹层不能把整个菜单关掉（否则滚一下就消失）
 function onWindowScroll(event) {
-  if (!menu.value.open) return
   const target = event.target
-  if (target?.closest?.('.select-popover, .bi-pill-menu')) return
-  closeMenu()
+  if (menu.value.open && !target?.closest?.('.select-popover, .bi-pill-menu')) closeMenu()
+  if (limitPop.value.open && !target?.closest?.('.select-popover, .bi-limit-pop, .bi-limit-btn')) closeLimitPop()
 }
 
 function onDocKeydown(event) {
-  if (event.key === 'Escape' && menu.value.open) {
-    event.stopPropagation()
-    closeMenu()
+  if (event.key === 'Escape') {
+    if (menu.value.open) { event.stopPropagation(); closeMenu() }
+    if (limitPop.value.open) { event.stopPropagation(); closeLimitPop() }
   }
 }
 
 function onDocPointerDown(event) {
-  if (!menu.value.open) return
-  // 下拉弹层也 teleport 到 body：点它的选项不能把整个字段菜单关掉，否则选不中
-  if (event.target?.closest?.('.bi-pill-menu, .bi-pill, .select-popover')) return
-  menu.value.open = false
+  if (menu.value.open) {
+    // 下拉弹层也 teleport 到 body：点它的选项不能把整个字段菜单关掉，否则选不中
+    if (!event.target?.closest?.('.bi-pill-menu, .bi-pill, .select-popover')) menu.value.open = false
+  }
+  if (limitPop.value.open && !event.target?.closest?.('.bi-limit-pop, .bi-limit-btn, .select-popover')) closeLimitPop()
 }
 
 function aggLabel(value) {
@@ -601,6 +606,34 @@ function setLimit(value) {
   changed()
 }
 
+/** 「显示数量」浮层：挂在维度标题旁，点开就地改 limit；和字段菜单一样 teleport 到 body。 */
+const limitPop = ref({ open: false, left: 0, top: 0, anchor: null })
+const limitPopEl = ref(null)
+function closeLimitPop() { limitPop.value.open = false }
+function toggleLimitPop(event) {
+  if (limitPop.value.open) { closeLimitPop(); return }
+  const rect = event.currentTarget.getBoundingClientRect()
+  limitPop.value = {
+    open: true,
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - 188)),
+    top: rect.bottom + 4,
+    anchor: { left: rect.left, top: rect.top, bottom: rect.bottom }
+  }
+  closeMenu()
+}
+function placeLimitPop() {
+  if (!limitPop.value.open || !limitPop.value.anchor) return
+  const el = limitPopEl.value
+  if (!el) return
+  const anchor = limitPop.value.anchor
+  const edge = 8
+  const below = anchor.bottom + 4
+  const top = below + el.offsetHeight <= window.innerHeight - edge
+    ? below : Math.max(edge, anchor.top - el.offsetHeight - 4)
+  limitPop.value = { ...limitPop.value, top, left: Math.max(edge, Math.min(anchor.left, window.innerWidth - el.offsetWidth - edge)) }
+}
+watch(() => limitPop.value.open, (open) => { if (open) nextTick(placeLimitPop) })
+
 /** 分页条上直接改每页条数：跟着存进配置，刷新后还是这个值。 */
 function onPageSize(value) {
   config.value.pageSize = value
@@ -614,7 +647,7 @@ function onPageSize(value) {
  * <p>面板列只有 236px，四组全展开会一路滚到底；用分组是因为以后还要往里加
  * （表头字号、列对齐、小计/总计……），平铺下去就找不着了。
  */
-const openGroups = ref({ basic: true })
+const openGroups = ref({ basic: true, style: true, legend: true, label: true })
 function toggleGroup(name) {
   openGroups.value = { ...openGroups.value, [name]: !openGroups.value[name] }
 }
@@ -1272,7 +1305,16 @@ function onPreviewPage({ offset }) {
       <div class="bi-ce-title">绘制</div>
 
       <div class="bi-section">
-        <div class="bi-section-head">维度</div>
+        <div class="bi-section-head">
+          <span>维度</span>
+          <!-- 显示数量：所有卡片共用，放在维度标题旁，点开就地改 limit -->
+          <button type="button" class="bi-limit-btn"
+                  :class="{ active: limitPop.open }" title="显示数量" aria-label="显示数量"
+                  @click.stop="toggleLimitPop">
+            <Hash :size="12"/>
+            <span v-if="limitValue" class="bi-limit-btn-value">{{ limitValue }}</span>
+          </button>
+        </div>
         <div class="bi-zone" :class="{ 'is-hover': hoverZone === 'dimension' }"
              @dragover.prevent="onDragOver('dimension', $event)" @dragleave="onDragLeave('dimension', $event)" @drop.prevent="onDrop('dimension')">
           <template v-for="(dimension, index) in dimensions" :key="index">
@@ -1392,20 +1434,20 @@ function onPreviewPage({ offset }) {
             <div v-if="submenu === 'format' && formatDraft" class="bi-submenu bi-format-panel">
               <div class="bi-format-row">
                 <span class="bi-format-label">类型</span>
-                <cdc-select :model-value="formatDraft.type" @update:model-value="setFormatType">
+                <cdc-select compact :model-value="formatDraft.type" @update:model-value="setFormatType">
                   <cdc-option v-for="item in FORMAT_TYPES" :key="item.value" :label="item.label" :value="item.value"/>
                 </cdc-select>
               </div>
               <template v-if="formatDraft.type !== 'default'">
                 <div v-if="formatDraft.type === 'currency'" class="bi-format-row">
                   <span class="bi-format-label">货币</span>
-                  <cdc-select :model-value="formatDraft.currency" @update:model-value="setCurrency">
+                  <cdc-select compact :model-value="formatDraft.currency" @update:model-value="setCurrency">
                     <cdc-option v-for="item in CURRENCIES" :key="item.value" :label="item.label" :value="item.value"/>
                   </cdc-select>
                 </div>
                 <div class="bi-format-row">
                   <span class="bi-format-label">精度</span>
-                  <cdc-select :model-value="formatDraft.precision"
+                  <cdc-select compact :model-value="formatDraft.precision"
                               @update:model-value="value => (formatDraft.precision = Number(value))">
                     <cdc-option v-for="item in FORMAT_PRECISIONS" :key="item" :label="String(item)" :value="item"/>
                   </cdc-select>
@@ -1417,7 +1459,7 @@ function onPreviewPage({ offset }) {
                 </div>
                 <div class="bi-format-row">
                   <span class="bi-format-label">计数单位</span>
-                  <cdc-select :model-value="formatDraft.unit"
+                  <cdc-select compact :model-value="formatDraft.unit"
                               @update:model-value="value => (formatDraft.unit = value)">
                     <cdc-option v-for="item in COUNT_UNITS" :key="item.value" :label="item.label" :value="item.value"/>
                   </cdc-select>
@@ -1520,7 +1562,7 @@ function onPreviewPage({ offset }) {
 
           <template v-else>
             <div class="bi-menu-section">操作符</div>
-            <cdc-select v-model="menuFilter.op" style="width:100%" @update:model-value="changed">
+            <cdc-select compact v-model="menuFilter.op" style="width:100%" @update:model-value="changed">
               <cdc-option v-for="op in COMPARATORS" :key="op" :label="op" :value="op"/>
             </cdc-select>
             <div class="bi-menu-section">值</div>
@@ -1529,6 +1571,17 @@ function onPreviewPage({ offset }) {
           </template>
           <button type="button" class="bi-menu-item danger" @click="removeFilter(menu.index)">移除筛选</button>
         </template>
+      </div>
+    </Teleport>
+
+    <!-- 显示数量：维度标题旁按钮弹出的浮层，所有卡片共用 -->
+    <Teleport to="body">
+      <div v-if="limitPop.open" ref="limitPopEl" class="bi-limit-pop"
+           :style="{ left: `${limitPop.left}px`, top: `${limitPop.top}px` }" @pointerdown.stop>
+        <div class="bi-menu-head">显示数量</div>
+        <cdc-input-number :model-value="limitValue" :min="1" :max="MAX_LIMIT" placeholder="不限制"
+                          style="width:100%" @update:model-value="setLimit"/>
+        <div class="bi-prop-help">留空表示不限制，服务端最多返回 {{ MAX_LIMIT }} 行</div>
       </div>
     </Teleport>
 
@@ -1582,16 +1635,289 @@ function onPreviewPage({ offset }) {
       </template>
       <template v-else>
         <div v-if="CHART_TYPES.includes(card.type)">
-          <!-- 散点只有一个系列，图例没有信息量 -->
-          <div v-if="card.type !== 'scatter'" class="bi-toggle-row" @click="toggleOption('showLegend', false)">
-            <span>显示图例</span>
-            <cdc-switch :model-value="config.showLegend === true"/>
+          <!-- 图例：散点只有一个系列，图例没有信息量 -->
+          <div v-if="card.type !== 'scatter'" class="bi-prop-group" :class="{ 'is-open': openGroups.legend }">
+            <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.legend"
+                    @click="toggleGroup('legend')">
+              <ChevronRight :size="12" class="bi-prop-caret"/>图例
+            </button>
+            <div v-if="openGroups.legend" class="bi-prop-body">
+              <div class="bi-toggle-row" @click="toggleOption('showLegend', false)">
+                <span>显示图例</span>
+                <cdc-switch :model-value="config.showLegend === true"/>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">图例位置</span>
+                <cdc-select compact :model-value="config.legendPosition || 'bottom'"
+                            @update:model-value="value => setOption('legendPosition', value)">
+                  <cdc-option v-for="item in LEGEND_POSITIONS" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-toggle-row" @click="toggleOption('legendSingleLine', true)">
+                <span>一行显示</span>
+                <cdc-switch :model-value="config.legendSingleLine !== false"/>
+              </div>
+            </div>
           </div>
-          <div class="bi-toggle-row" @click="toggleOption('showLabel', false)">
-            <span>数据标签</span>
-            <cdc-switch :model-value="!!config.showLabel"/>
+          <!-- 数据标签 -->
+          <div class="bi-prop-group" :class="{ 'is-open': openGroups.label }">
+            <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.label"
+                    @click="toggleGroup('label')">
+              <ChevronRight :size="12" class="bi-prop-caret"/>数据标签
+            </button>
+            <div v-if="openGroups.label" class="bi-prop-body">
+              <div class="bi-toggle-row" @click="toggleOption('showLabel', false)">
+                <span>显示标签</span>
+                <cdc-switch :model-value="config.showLabel === true"/>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">标签位置</span>
+                <cdc-select compact :model-value="config.labelPosition || 'outside'"
+                            @update:model-value="value => setOption('labelPosition', value)">
+                  <cdc-option v-for="item in LABEL_POSITIONS" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-toggle-row" @click="toggleOption('labelOverlap', true)">
+                <span>允许重叠</span>
+                <cdc-switch :model-value="config.labelOverlap !== false"/>
+              </div>
+            </div>
           </div>
         </div>
+        <!-- 样式：所有图表共用一个分组，内部按类型显示对应项 -->
+        <div v-if="CHART_TYPES.includes(card.type)" class="bi-prop-group" :class="{ 'is-open': openGroups.style }">
+          <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.style"
+                  @click="toggleGroup('style')">
+            <ChevronRight :size="12" class="bi-prop-caret"/>样式
+          </button>
+          <div v-if="openGroups.style" class="bi-prop-body">
+            <template v-if="['bar','hbar','stack','combo'].includes(card.type)">
+            <div v-if="card.type === 'combo'" class="bi-prop-sub">柱子</div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">柱子颜色</span>
+              <cdc-select compact :model-value="config.barColor || 'auto'"
+                          @update:model-value="value => setOption('barColor', value)">
+                <cdc-option v-for="item in BAR_COLOR_THEMES" :key="item.value"
+                            :label="item.label" :value="item.value"/>
+              </cdc-select>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">圆角半径</span>
+              <cdc-input-number :model-value="config.barRadius ?? 0"
+                                :min="BAR_RADIUS_MIN" :max="BAR_RADIUS_MAX" placeholder="直角"
+                                style="width:100%"
+                                @update:model-value="value => setOption('barRadius', value || 0)"/>
+              <span class="bi-prop-help">0 为直角；{{ BAR_RADIUS_MIN }}–{{ BAR_RADIUS_MAX }} px</span>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">柱子宽度</span>
+              <cdc-input-number :model-value="config.barWidth ?? BAR_WIDTH_DEFAULT"
+                                :min="BAR_WIDTH_MIN" :max="BAR_WIDTH_MAX" :placeholder="String(BAR_WIDTH_DEFAULT)"
+                                style="width:100%"
+                                @update:model-value="value => setOption('barWidth', value || BAR_WIDTH_DEFAULT)"/>
+              <span class="bi-prop-help">留空默认 {{ BAR_WIDTH_DEFAULT }} px；{{ BAR_WIDTH_MIN }}–{{ BAR_WIDTH_MAX }}</span>
+            </div>
+            <div class="bi-toggle-row" @click="toggleOption('barGradient', false)">
+              <span>渐变填充</span>
+              <cdc-switch :model-value="config.barGradient === true"/>
+            </div>
+            </template>
+
+            <template v-if="['line','area','combo'].includes(card.type)">
+            <div v-if="card.type === 'combo'" class="bi-prop-sub">线条</div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">线条颜色</span>
+              <cdc-select compact :model-value="config.lineColor || 'auto'"
+                          @update:model-value="value => setOption('lineColor', value)">
+                <cdc-option v-for="item in BAR_COLOR_THEMES" :key="item.value"
+                            :label="item.label" :value="item.value"/>
+              </cdc-select>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">线条粗细</span>
+              <cdc-input-number :model-value="config.lineWidth ?? 2"
+                                :min="LINE_WIDTH_MIN" :max="LINE_WIDTH_MAX" placeholder="2"
+                                style="width:100%"
+                                @update:model-value="value => setOption('lineWidth', value || 2)"/>
+              <span class="bi-prop-help">{{ LINE_WIDTH_MIN }}–{{ LINE_WIDTH_MAX }} px</span>
+            </div>
+            <div class="bi-toggle-row" @click="toggleOption('lineSmooth', false)">
+              <span>平滑曲线</span>
+              <cdc-switch :model-value="config.lineSmooth === true"/>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">数据点</span>
+              <cdc-select compact :model-value="config.symbolMode || 'auto'"
+                          @update:model-value="value => setOption('symbolMode', value)">
+                <cdc-option v-for="item in SYMBOL_MODES" :key="item.value"
+                            :label="item.label" :value="item.value"/>
+              </cdc-select>
+            </div>
+            <div v-if="card.type === 'area'" class="bi-prop-field">
+              <span class="bi-prop-label">填充透明度</span>
+              <cdc-input-number :model-value="config.areaOpacity ?? 0.22"
+                                :min="0" :max="1" placeholder="0.22" style="width:100%"
+                                @update:model-value="value => setOption('areaOpacity', value ?? 0.22)"/>
+              <span class="bi-prop-help">0 完全透明，1 完全不透明</span>
+            </div>
+            </template>
+
+            <template v-if="card.type === 'pie'">
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">饼图大小</span>
+              <cdc-select compact :model-value="config.pieRadiusScale || 'auto'"
+                          @update:model-value="value => setOption('pieRadiusScale', value)">
+                <cdc-option v-for="item in PIE_RADIUS_SCALES" :key="item.value"
+                            :label="item.label" :value="item.value"/>
+              </cdc-select>
+            </div>
+            <div class="bi-toggle-row" @click="toggleOption('pieDonut', true)">
+              <span>圆环样式</span>
+              <cdc-switch :model-value="config.pieDonut !== false"/>
+            </div>
+            <div class="bi-toggle-row" @click="toggleOption('pieEmphasis', true)">
+              <span>悬停高亮标签</span>
+              <cdc-switch :model-value="config.pieEmphasis !== false"/>
+            </div>
+            </template>
+
+            <template v-if="card.type === 'funnel'">
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">排序</span>
+              <cdc-select compact :model-value="config.funnelSort || 'descending'"
+                          @update:model-value="value => setOption('funnelSort', value)">
+                <cdc-option v-for="item in FUNNEL_SORTS" :key="item.value"
+                            :label="item.label" :value="item.value"/>
+              </cdc-select>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">层间距</span>
+              <cdc-input-number :model-value="config.funnelGap ?? 2"
+                                :min="FUNNEL_GAP_MIN" :max="FUNNEL_GAP_MAX" placeholder="2"
+                                style="width:100%"
+                                @update:model-value="value => setOption('funnelGap', value ?? 2)"/>
+              <span class="bi-prop-help">{{ FUNNEL_GAP_MIN }}–{{ FUNNEL_GAP_MAX }} px</span>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">最小宽度</span>
+              <cdc-input-number :model-value="config.funnelMinSize ?? 18"
+                                :min="FUNNEL_MINSIZE_MIN" :max="FUNNEL_MINSIZE_MAX" placeholder="18"
+                                style="width:100%"
+                                @update:model-value="value => setOption('funnelMinSize', value ?? 18)"/>
+              <span class="bi-prop-help">百分比；{{ FUNNEL_MINSIZE_MIN }}–{{ FUNNEL_MINSIZE_MAX }}%</span>
+            </div>
+            <div class="bi-toggle-row" @click="toggleOption('funnelBorder', false)">
+              <span>显示边框</span>
+              <cdc-switch :model-value="config.funnelBorder === true"/>
+            </div>
+            </template>
+
+            <template v-if="card.type === 'scatter'">
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">点上色</span>
+              <cdc-select compact :model-value="config.scatterColor || 'auto'"
+                          @update:model-value="value => setOption('scatterColor', value)">
+                <cdc-option v-for="item in BAR_COLOR_THEMES" :key="item.value"
+                            :label="item.label" :value="item.value"/>
+              </cdc-select>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">点大小</span>
+              <cdc-input-number :model-value="config.scatterSymbolSize ?? 9"
+                                :min="SCATTER_SIZE_MIN" :max="SCATTER_SIZE_MAX" placeholder="9"
+                                style="width:100%"
+                                @update:model-value="value => setOption('scatterSymbolSize', value ?? 9)"/>
+              <span class="bi-prop-help">{{ SCATTER_SIZE_MIN }}–{{ SCATTER_SIZE_MAX }} px</span>
+            </div>
+            <div class="bi-prop-field">
+              <span class="bi-prop-label">标签字号</span>
+              <cdc-input-number :model-value="config.scatterLabelSize ?? 10"
+                                :min="8" :max="20" placeholder="10" style="width:100%"
+                                @update:model-value="value => setOption('scatterLabelSize', value ?? 10)"/>
+              <span class="bi-prop-help">8–20 px</span>
+            </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- 指标卡样式：数值 + 标签，统一一个分组 -->
+        <div v-if="card.type === 'kpi'" class="bi-prop-group" :class="{ 'is-open': openGroups.style }">
+          <button type="button" class="bi-prop-head" :aria-expanded="!!openGroups.style"
+                  @click="toggleGroup('style')">
+            <ChevronRight :size="12" class="bi-prop-caret"/>样式
+          </button>
+          <div v-if="openGroups.style" class="bi-prop-body">
+              <div class="bi-prop-sub">数值</div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">对齐方式</span>
+                <cdc-select compact :model-value="config.kpiAlign || 'left'"
+                            @update:model-value="value => setOption('kpiAlign', value)">
+                  <cdc-option v-for="item in KPI_ALIGNS" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">数值字号</span>
+                <cdc-input-number :model-value="config.kpiValueSize ?? 30"
+                                  :min="KPI_VALUE_SIZE_MIN" :max="KPI_VALUE_SIZE_MAX" placeholder="30"
+                                  style="width:100%"
+                                  @update:model-value="value => setOption('kpiValueSize', value ?? 30)"/>
+                <span class="bi-prop-help">{{ KPI_VALUE_SIZE_MIN }}–{{ KPI_VALUE_SIZE_MAX }} px</span>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">数值颜色</span>
+                <cdc-select compact :model-value="config.kpiValueColor || 'auto'"
+                            @update:model-value="value => setOption('kpiValueColor', value)">
+                  <cdc-option v-for="item in BAR_COLOR_THEMES" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">数值字重</span>
+                <cdc-select compact :model-value="config.kpiValueWeight || '600'"
+                            @update:model-value="value => setOption('kpiValueWeight', value)">
+                  <cdc-option v-for="item in KPI_WEIGHTS" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-prop-sub">标签</div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">标签位置</span>
+                <cdc-select compact :model-value="config.kpiLabelPosition || 'bottom'"
+                            @update:model-value="value => setOption('kpiLabelPosition', value)">
+                  <cdc-option v-for="item in KPI_LABEL_POSITIONS" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">标签字号</span>
+                <cdc-input-number :model-value="config.kpiLabelSize ?? 11.5"
+                                  :min="KPI_LABEL_SIZE_MIN" :max="KPI_LABEL_SIZE_MAX" placeholder="11.5"
+                                  style="width:100%"
+                                  @update:model-value="value => setOption('kpiLabelSize', value ?? 11.5)"/>
+                <span class="bi-prop-help">{{ KPI_LABEL_SIZE_MIN }}–{{ KPI_LABEL_SIZE_MAX }} px</span>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">标签颜色</span>
+                <cdc-select compact :model-value="config.kpiLabelColor || 'auto'"
+                            @update:model-value="value => setOption('kpiLabelColor', value)">
+                  <cdc-option v-for="item in BAR_COLOR_THEMES" :key="item.value"
+                              :label="item.label" :value="item.value"/>
+                </cdc-select>
+              </div>
+              <div class="bi-prop-field">
+                <span class="bi-prop-label">标签间距</span>
+                <cdc-input-number :model-value="config.kpiLabelGap ?? 6"
+                                  :min="KPI_GAP_MIN" :max="KPI_GAP_MAX" placeholder="6"
+                                  style="width:100%"
+                                  @update:model-value="value => setOption('kpiLabelGap', value ?? 6)"/>
+                <span class="bi-prop-help">{{ KPI_GAP_MIN }}–{{ KPI_GAP_MAX }} px</span>
+              </div>
+          </div>
+        </div>
+
         <!-- 表格属性：按功能分组，后面还会往里加（表头字号、列对齐、小计总计…） -->
         <template v-if="card.type === 'table'">
           <div class="bi-prop-group" :class="{ 'is-open': openGroups.basic }">
@@ -1635,7 +1961,7 @@ function onPreviewPage({ offset }) {
               </div>
               <div class="bi-prop-field">
                 <span class="bi-prop-label">表头底色</span>
-                <cdc-select :model-value="config.headerTone || 'default'"
+                <cdc-select compact :model-value="config.headerTone || 'default'"
                             @update:model-value="value => setOption('headerTone', value)">
                   <cdc-option v-for="item in TABLE_HEADER_TONES" :key="item.value"
                               :label="item.label" :value="item.value"/>
@@ -1656,20 +1982,10 @@ function onPreviewPage({ offset }) {
               </div>
               <div v-if="config.pagination" class="bi-toggle-row bi-toggle-field">
                 <span>每页行数</span>
-                <cdc-select class="bi-page-size" :model-value="config.pageSize || 50"
+                <cdc-select compact class="bi-page-size" :model-value="config.pageSize || 50"
                             @update:model-value="value => { config.pageSize = value; changed() }">
                   <cdc-option v-for="size in PAGE_SIZES" :key="size" :label="String(size)" :value="size"/>
                 </cdc-select>
-              </div>
-              <div v-if="config.pagination" class="bi-prop-field">
-                <span class="bi-prop-label">最多显示行数</span>
-                <span class="bi-hint-text">不限制（按页取）</span>
-              </div>
-              <div v-else class="bi-prop-field">
-                <span class="bi-prop-label">最多显示行数</span>
-                <cdc-input-number :model-value="limitValue" :min="1" :max="MAX_LIMIT" placeholder="不限制"
-                                  style="width:100%" @update:model-value="setLimit"/>
-                <span class="bi-prop-help">留空表示不限制，服务端最多返回 {{ MAX_LIMIT }} 行</span>
               </div>
             </div>
           </div>
@@ -1688,11 +2004,6 @@ function onPreviewPage({ offset }) {
             </div>
           </div>
         </template>
-        <cdc-form-item v-if="card.type !== 'table'" label="最多显示行数"
-                       :help="`留空表示不限制，服务端最多返回 ${MAX_LIMIT} 行`">
-          <cdc-input-number :model-value="limitValue" :min="1" :max="MAX_LIMIT" placeholder="不限制"
-                            style="width:100%" @update:model-value="setLimit"/>
-        </cdc-form-item>
       </template>
     </section>
   </div>

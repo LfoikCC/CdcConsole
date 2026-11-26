@@ -579,6 +579,22 @@
   display: flex; align-items: center; gap: 4px; height: 24px; margin-bottom: 4px;
   font-size: 12px; font-weight: 600; color: var(--muted-fg);
 }
+/* 维度标题旁的「显示数量」入口：所有卡片共用，默认不限制 */
+.bi-limit-btn {
+  display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 6px;
+  margin-left: auto; border: 1px solid var(--border); border-radius: 4px;
+  background: transparent; color: var(--muted-fg); cursor: pointer;
+  font-size: 10.5px; font-weight: 400; transition: background .12s, border-color .12s, color .12s;
+}
+.bi-limit-btn:hover, .bi-limit-btn.active { border-color: var(--primary); color: var(--primary); background: var(--brand-subtle); }
+.bi-limit-btn-value { font-variant-numeric: tabular-nums; }
+/* 点击按钮弹出的浮层：与字段菜单同一套定位/层级，但更窄 */
+.bi-limit-pop {
+  position: fixed; z-index: 360; width: 180px; padding: 6px 8px 8px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .16);
+}
+.bi-limit-pop .bi-prop-help { margin-top: 5px; display: block; line-height: 1.4; }
 .bi-zone {
   display: flex; flex-direction: column; gap: 5px;
   padding: 6px; border: 1px dashed var(--border); border-radius: var(--radius-card);
@@ -747,9 +763,8 @@
 .bi-custom-move:disabled { opacity: .3; }
 .bi-pill-menu .input-control { height: 28px; }
 .bi-pill-menu .input-control input { height: 28px; padding: 0 8px; font-size: 12px; }
-/* 菜单里的下拉弹层跟着收紧，不然一打开又比菜单本身大一圈 */
-.bi-pill-menu .select-popover, .bi-format-panel .select-popover { padding: 3px; }
-.bi-pill-menu .select-list button, .bi-format-panel .select-list button { padding: 5px 7px; font-size: 12px; }
+/* 菜单里的下拉弹层跟着收紧：弹层 teleport 到 body，必须靠 CdcSelect 的 compact prop
+   给 .select-popover 加 .compact 类，后代选择器命中不到（这里的旧规则已失效）。 */
 
 /* 可视化区：类型切换 */
 .bi-type-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
@@ -791,9 +806,25 @@
 /* 标签在上、控件在下：segmented 三个中文按钮横向塞不进 200px */
 .bi-prop-field { display: grid; gap: 5px; }
 .bi-prop-label { font-size: 12px; color: var(--fg); }
+/* 统一「样式」分组内的小标题：组合图区分柱子/线条、指标卡区分数值/标签 */
+.bi-prop-sub {
+  margin: 2px 0 -1px; padding-top: 6px; border-top: 1px solid var(--border-subtle);
+  font-size: 10.5px; font-weight: 600; letter-spacing: .04em; color: var(--muted-fg);
+}
+.bi-prop-sub:first-child { padding-top: 0; border-top: 0; margin-top: 0; }
 .bi-prop-help { font-size: 11px; line-height: 1.5; color: var(--muted-fg); }
 .bi-prop-field .segmented { display: flex; width: 100%; }
 .bi-prop-field .segmented button { flex: 1; padding: 4px 0; text-align: center; font-size: 11.5px; }
+
+/* 属性面板窄（236px）：输入框/下拉触发框跟着 12px 标签收紧，别比标签大一圈 */
+.bi-ce-visual .input-control input,
+.bi-ce-visual input[type="number"] {
+  height: 26px; min-height: 26px; padding: 0 7px; font-size: 12px;
+}
+.bi-ce-visual .select-trigger { height: 26px; min-height: 26px; padding: 0 7px; font-size: 12px; }
+.bi-ce-visual .select-control { height: 26px; }
+/* 显示数量浮层里的输入框也用同一套尺寸 */
+.bi-limit-pop .input-control input { height: 26px; min-height: 26px; padding: 0 7px; font-size: 12px; }
 
 /* --------------------------------------------------- 卡片编辑器（四栏） */
 
