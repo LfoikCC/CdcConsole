@@ -8,7 +8,7 @@ import { can } from '../../auth'
 import BiGrid from '../../components/bi/BiGrid.vue'
 import DashboardFilterBar from '../../components/bi/DashboardFilterBar.vue'
 import { compact } from '../../components/bi/biLayout'
-import { normalizeFilter } from '../../components/bi/biFilters'
+import { applyFilterDefaults, normalizeFilter } from '../../components/bi/biFilters'
 
 const route = useRoute()
 const router = useRouter()
@@ -51,7 +51,8 @@ async function load() {
     ])
     dashboard.value = detail
     datasets.value = list
-    runtimeFilters.value = (detail.filters || []).map(normalizeFilter).filter(Boolean)
+    // 套上筛选器默认值：每个人打开都从同一套条件开始，之后的改动只留在本页运行时
+    runtimeFilters.value = applyFilterDefaults((detail.filters || []).map(normalizeFilter).filter(Boolean))
     cards.value = (detail.cards || []).map(card => ({ ...card, _k: `k${++seed}` }))
     // 和编辑页同一套规则：上方空着就往上补，两侧不动
     compact(cards.value)

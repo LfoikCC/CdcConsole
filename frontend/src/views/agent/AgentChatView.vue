@@ -1,0 +1,256 @@
+<script setup>
+/** 智能体应用：左侧历史对话，右侧流式对话。 */
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowDown, Bot, Plus, Settings2 } from 'lucide-vue-next'
+import { api } from '../../api'
+import { CdcMessage } from '../../components/ui/feedback'
+import MessageItem from '../../components/agent/MessageItem.vue'
+import Composer from '../../components/agent/Composer.vue'
+import { streamMessage } from '../../agent/stream'
+
+const route = useRoute()
+const router = useRouter()
+
+const messages = ref([])
+const messageLoading = ref(false)
+const ready = ref(false)
+const busy = ref(false)
+const error = ref('')
+
+const currentId = computed(() => route.query.c ? Number(route.query.c) : null)
+const configured = ref(false)
+const modelName = ref('')
+const scrollEl = ref(null)
+const stick = ref(true)
+const showJump = ref(false)
+
+let controller = null
+let pendingText = ''
+let pendingReason = ''
+let flushTimer = null
+let streamingMessage = null
+
+async function loadStatus() {
+  try {
+    const body = await api('/agent/status')
+    configured.value = !!body.configured
+    modelName.value = body.model || ''
+  } catch (e) { error.value = e.message }
+}
+
+async function loadMessages(id) {
+  if (id == null) {
+    messages.value = []
+    return
+  }
+  messageLoading.value = true
+  error.value = ''
+  try {
+    const body = await api(`/agent/conversations/${id}/messages`)
+    messages.value = body.messages || []
+  } catch (e) { error.value = e.message }
+  finally {
+    messageLoading.value = false
+    await nextTick()
+    scrollEl.value && (scrollEl.value.scrollTop = scrollEl.value.scrollHeight)
+  }
+}
+
+async function newChat() {
+  try {
+    const created = await api('/agent/conversations', {
+      method: 'POST', body: JSON.stringify({ title: '新对话' })
+    })
+    window.dispatchEvent(new Event('cdc-agent-chat-change'))
+    router.replace({ path: '/agent/chat', query: { c: String(created.id) } })
+  } catch (e) { CdcMessage.error(e.message) }
+}
+
+function flushDelta() {
+  flushTimer = null
+  if (!streamingMessage) return
+  if (pendingReason) {
+    streamingMessage.reasoning = (streamingMessage.reasoning || '') + pendingReason
+    pendingReason = ''
+  }
+  if (pendingText) {
+    streamingMessage.content += pendingText
+    pendingText = ''
+  }
+  nextTick(scrollToBottom)
+}
+
+function scrollToBottom() {
+  const el = scrollEl.value
+  if (el && stick.value) el.scrollTop = el.scrollHeight
+}
+
+function onScroll() {
+  const el = scrollEl.value
+  if (!el) return
+  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+  showJump.value = !stick.value
+}
+
+async function runStream(assistantId, target) {
+  busy.value = true
+  error.value = ''
+  controller = new AbortController()
+  streamingMessage = target
+  pendingText = ''
+  pendingReason = ''
+  target.reasoning = target.reasoning || ''
+  target.startedAt = Date.now()
+  try {
+    await streamMessage(assistantId, {
+      signal: controller.signal,
+      onDelta(text) {
+        pendingText += text
+        if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
+      },
+      onReason(text) {
+        pendingReason += text
+        if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
+      },
+      async onDone(payload) {
+        if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
+        streamingMessage = null
+        busy.value = false
+        target.status = payload?.stopped ? 'STOPPED' : 'DONE'
+        if (target.startedAt) target.elapsedMs = Date.now() - target.startedAt
+        const id = currentId.value
+        // 首条消息会给会话起名，通知侧栏刷新
+        window.dispatchEvent(new Event('cdc-agent-chat-change'))
+        // 用落库结果校准最终内容（token 统计、失败信息等）
+        if (id === currentId.value) await loadMessages(id)
+      }
+    })
+  } catch (e) {
+    if (e.name === 'AbortError') return
+    if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
+    streamingMessage = null
+    busy.value = false
+    target.status = 'FAILED'
+    target.errorMessage = e.message
+    error.value = e.message
+  } finally {
+    controller = null
+  }
+}
+
+async function send(content) {
+  if (busy.value || !currentId.value) return
+  try {
+    const sent = await api(`/agent/conversations/${currentId.value}/messages`, {
+      method: 'POST', body: JSON.stringify({ content })
+    })
+    messages.value.push({
+      id: sent.userMessageId, role: 'user', content, status: 'DONE', createdAt: new Date().toISOString()
+    })
+    const assistant = {
+      id: sent.assistantId, role: 'assistant', content: '', status: 'STREAMING',
+      createdAt: new Date().toISOString()
+    }
+    messages.value.push(assistant)
+    stick.value = true
+    await nextTick()
+    scrollToBottom()
+    // 必须拿 reactive 数组里的代理对象：直接改 push 进去的原始对象不会触发 Vue 更新，
+    // 用户就会看到「不流式，结束时一口气冒出来」
+    await runStream(sent.assistantId, messages.value[messages.value.length - 1])
+  } catch (e) {
+    CdcMessage.error(e.message)
+    error.value = e.message
+  }
+}
+
+async function stop() {
+  if (!streamingMessage) return
+  try { await api(`/agent/messages/${streamingMessage.id}/stop`, { method: 'POST', body: '{}' }) }
+  catch { /* 停止失败也把本地流断掉 */ }
+  controller?.abort()
+}
+
+async function retry(messageId) {
+  if (busy.value) return
+  try {
+    const body = await api(`/agent/messages/${messageId}/regenerate`, { method: 'POST', body: '{}' })
+    const assistant = {
+      id: body.assistantId, role: 'assistant', content: '', status: 'STREAMING',
+      createdAt: new Date().toISOString()
+    }
+    messages.value.push(assistant)
+    stick.value = true
+    await runStream(body.assistantId, messages.value[messages.value.length - 1])
+  } catch (e) { CdcMessage.error(e.message) }
+}
+
+function jumpToBottom() {
+  stick.value = true
+  showJump.value = false
+  const el = scrollEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+watch(() => route.query.c, value => {
+  if (busy.value) stop()
+  loadMessages(value ? Number(value) : null)
+})
+
+onMounted(async () => {
+  await loadStatus()
+  await loadMessages(currentId.value)
+  ready.value = true
+})
+
+onBeforeUnmount(() => {
+  if (flushTimer) clearTimeout(flushTimer)
+  controller?.abort()
+})
+</script>
+
+<template>
+  <div class="agent-page">
+    <div class="agent-topbar">
+      <div class="agent-topbar-title">
+        <Bot :size="17"/>
+        <strong>智能体对话</strong>
+        <span v-if="modelName" class="agent-model-tag">{{ modelName }}</span>
+      </div>
+      <div class="agent-topbar-actions">
+        <button type="button" class="btn btn-ghost btn-sm" @click="newChat">
+          <Plus :size="13"/>新建对话
+        </button>
+        <RouterLink v-if="!configured" to="/settings" class="btn btn-ghost btn-sm" title="去系统设置配置模型">
+          <Settings2 :size="13"/>配置模型
+        </RouterLink>
+        <span v-else class="agent-ready"><i class="agent-ready-dot"/>已就绪</span>
+      </div>
+    </div>
+
+    <div v-if="!configured" class="agent-notice">
+      智能体模型尚未配置，管理员可在「系统设置 → 智能体」中填写 OpenAI 兼容的服务地址、密钥与模型。
+    </div>
+    <div v-if="error" class="agent-error-bar">{{ error }}</div>
+
+    <div class="agent-body">
+      <section class="agent-main">
+        <div ref="scrollEl" class="agent-messages" @scroll="onScroll">
+          <div v-if="messageLoading" class="agent-empty">加载对话…</div>
+          <div v-else-if="!messages.length" class="agent-empty">
+            <Bot :size="30"/>
+            <h2>开始一段对话</h2>
+            <p>提问、粘贴报错、让它写代码——代码块可以直接复制、下载或运行预览。</p>
+          </div>
+          <MessageItem v-for="item in messages" :key="item.id" :message="item" @retry="retry"/>
+        </div>
+        <button v-if="showJump" type="button" class="agent-jump" @click="jumpToBottom">
+          <ArrowDown :size="14"/>新内容
+        </button>
+        <Composer :busy="busy" :disabled="!configured" :model="modelName" @send="send" @stop="stop"/>
+      </section>
+    </div>
+
+  </div>
+</template>

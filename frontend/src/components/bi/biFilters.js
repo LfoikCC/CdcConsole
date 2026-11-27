@@ -86,9 +86,27 @@ export function blankFilter(type = 'select') {
     // 组合条件
     logic: 'AND',
     conditions: [],
+    // 默认值：打开看板时套进运行时值，不改看板配置
+    defaults: blankDefaults(),
     // 联动
     scope: 'dataset',
     cardIds: []
+  }
+}
+
+/** 默认值骨架：五种类型共用一套字段，按类型取用其中几项。 */
+export function blankDefaults() {
+  return {
+    enabled: false,
+    // 选择
+    values: [],
+    // 条件
+    keyword: '',
+    // 范围 / 日期固定值
+    from: '',
+    to: '',
+    // 日期动态值（最近 30 天这类，打开时按当天算）
+    quick: ''
   }
 }
 
@@ -230,6 +248,53 @@ export function dashboardConditions(filters, datasetId, cardId) {
   return (filters || [])
     .filter(item => filterAppliesTo(item, datasetId, cardId))
     .flatMap(filterConditions)
+}
+
+/**
+ * 把筛选器的默认值套进运行时值。
+ *
+ * <p>只在打开看板时套一次：之后用户怎么改都以运行时为准，不回写看板配置。
+ * 日期支持动态默认（最近 30 天这类），每次打开按当天重算，不会停在配置那天的日期。
+ */
+export function withFilterDefaults(filter, today = new Date()) {
+  if (!filter) return null
+  const next = { ...filter }
+  const defaults = filter.defaults
+  if (!defaults?.enabled) return next
+  switch (next.type) {
+    case 'select':
+      next.values = (defaults.values || []).map(String)
+      break
+    case 'condition':
+      next.keyword = defaults.keyword == null ? '' : String(defaults.keyword)
+      break
+    case 'range':
+      next.from = defaults.from ?? ''
+      next.to = defaults.to ?? ''
+      break
+    case 'date': {
+      if (defaults.quick) {
+        const [from, to] = quickRange(defaults.quick, today)
+        next.quick = defaults.quick
+        next.from = from
+        next.to = to
+      } else {
+        next.quick = ''
+        next.from = defaults.from ?? ''
+        next.to = defaults.to ?? ''
+      }
+      break
+    }
+    // 组合条件没有运行期控件，配置里的条件本身就是默认生效的
+    default:
+      break
+  }
+  return next
+}
+
+/** 整组筛选器套默认值：浏览页初始化 runtimeFilters 时调用。 */
+export function applyFilterDefaults(filters, today = new Date()) {
+  return (filters || []).filter(Boolean).map(item => withFilterDefaults(item, today))
 }
 
 /** 筛选器名字：没起名就用字段名。 */

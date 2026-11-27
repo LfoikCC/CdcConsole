@@ -292,8 +292,7 @@ describe('CardEditor', () => {
     await flushPromises()
 
     await wrapper.find('[aria-label="切换数据集"]').trigger('click')
-    await wrapper.find('.modal .select-trigger').trigger('click')
-    await wrapper.findAll('.select-popover .select-list button').find(item => item.text().includes('Customers')).trigger('click')
+    await wrapper.findAll('.bi-switch-row').find(row => row.text().includes('Customers')).trigger('click')
     await wrapper.findAll('.modal-foot button').find(item => item.text() === '切换').trigger('click')
     await flushPromises()
 
@@ -301,6 +300,44 @@ describe('CardEditor', () => {
     expect(card.config.dimensions).toEqual([])
     expect(card.config.metrics).toEqual([])
     expect(card.config.sort.by).toBe('none')
+  })
+
+  it('opens the dataset overview from the dataset name', async () => {
+    const card = {
+      type: 'bar', title: '图', datasetId: 7,
+      config: { dimensions: [], metrics: [], filters: [], limit: 100 }
+    }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    await wrapper.find('button.bi-ce-ds-name').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('数据集概览')
+    expect(api).toHaveBeenCalledWith('/datasets/7/rows?offset=0&limit=30')
+  })
+
+  it('opens the dataset overview from the switch list without changing the card', async () => {
+    const card = {
+      type: 'bar', title: '图', datasetId: 7,
+      config: { dimensions: [], metrics: [], filters: [], limit: 100 }
+    }
+    const wrapper = mountEditor(card)
+    await flushPromises()
+
+    await wrapper.find('[aria-label="切换数据集"]').trigger('click')
+    await wrapper.findAll('.bi-switch-row').find(row => row.text().includes('Customers')).trigger('click')
+    await flushPromises()
+
+    // 点整行只是选中待切换的数据集，不会误开概览
+    expect(card.datasetId).toBe(7)
+    expect(api).not.toHaveBeenCalledWith('/datasets/8/rows?offset=0&limit=30')
+
+    // 预览要显式点最右侧按钮
+    await wrapper.find('[aria-label="预览「Customers」"]').trigger('click')
+    await flushPromises()
+    expect(card.datasetId).toBe(7)
+    expect(api).toHaveBeenCalledWith('/datasets/8/rows?offset=0&limit=30')
   })
 
   it('searches, selects all and excludes values in a select filter', async () => {

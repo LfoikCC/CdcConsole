@@ -2,11 +2,12 @@
 import { computed, onMounted, onUnmounted, ref, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from './stores/app'
-import { Activity, Bell, Database, Layers, ListChecks, SunMoon, Menu, RefreshCw, X, ShieldCheck, Workflow, PanelLeftClose, PanelLeftOpen, LayoutDashboard } from 'lucide-vue-next'
+import { Activity, Bell, Bot, Database, Layers, ListChecks, SunMoon, Menu, RefreshCw, X, ShieldCheck, Workflow, PanelLeftClose, PanelLeftOpen, LayoutDashboard } from 'lucide-vue-next'
 import AppSwitcher from './components/AppSwitcher.vue'
 import FlowFolderTree from './components/dev/FlowFolderTree.vue'
 import BiFolderTree from './components/bi/BiFolderTree.vue'
 import DatasetFolderTree from './components/prep/DatasetFolderTree.vue'
+import AgentConversationTree from './components/agent/AgentConversationTree.vue'
 import FeedbackHost from './components/ui/FeedbackHost.vue'
 import { CdcMessage } from './components/ui/feedback'
 import { api } from './api'
@@ -21,10 +22,10 @@ const collapsed=ref(readCollapsed())
 function readCollapsed(){try{return localStorage.getItem('cdc.sidebar.collapsed')==='1'}catch{return false}}
 function toggleSidebar(){collapsed.value=!collapsed.value;try{localStorage.setItem('cdc.sidebar.collapsed',collapsed.value?'1':'0')}catch{}}
 const profile=ref(false),passwordDialog=ref(false),busy=ref(false),password=reactive({currentPassword:'',password:'',confirmation:''})
-const appKey=computed(()=>route.path.startsWith('/dev')?'dev':route.path.startsWith('/prep')?'prep':route.path.startsWith('/bi')?'bi':'sync')
+const appKey=computed(()=>route.path.startsWith('/dev')?'dev':route.path.startsWith('/prep')?'prep':route.path.startsWith('/bi')?'bi':route.path.startsWith('/agent')?'agent':'sync')
 // 数据流编辑器是沉浸式页面：左侧导航固定占 240px，画布本来就不够用
 const immersive=computed(()=>route.meta?.immersive===true)
-const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':'/tasks')
+const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':appKey.value==='agent'?'/agent/chat':'/tasks')
 const groups=computed(()=>appKey.value==='dev'
   ? [
       {title:'数据开发',items:[{to:'/dev/flows',label:'数据流',icon:Workflow}]}
@@ -37,11 +38,15 @@ const groups=computed(()=>appKey.value==='dev'
   ? [
       {title:'数据分析',items:[{to:'/bi/dashboards',label:'数据看板',icon:LayoutDashboard}]}
     ]
+  : appKey.value==='agent'
+  ? [
+      {title:'智能体',items:[{to:'/agent/chat',label:'AI 对话',icon:Bot}]}
+    ]
   : [
       {title:'工作区',items:[{to:'/tasks',label:'同步任务',icon:ListChecks,count:taskCount.value}]},
       {title:'监控',items:[{to:'/monitor',label:'任务监控',icon:Activity},{to:'/alerts',label:'告警中心',icon:Bell,count:store.openAlerts,danger:true},{to:'/audit',label:'审计日志',icon:ShieldCheck}]}
     ])
-const active=computed(()=>route.path.startsWith('/dev/flows')?'/dev/flows':route.path.startsWith('/bi/dashboards')?'/bi/dashboards':route.path.startsWith('/prep/datasets')?'/prep/datasets':route.path.startsWith('/tasks')?'/tasks':route.path)
+const active=computed(()=>route.path.startsWith('/dev/flows')?'/dev/flows':route.path.startsWith('/bi/dashboards')?'/bi/dashboards':route.path.startsWith('/prep/datasets')?'/prep/datasets':route.path.startsWith('/agent')?'/agent/chat':route.path.startsWith('/tasks')?'/tasks':route.path)
 const title=computed(()=>route.meta.title||(route.path.endsWith('/edit')?'编辑同步任务':route.path==='/tasks/new'?'新建同步任务':groups.value.flatMap(g=>g.items).find(i=>i.to===active.value)?.label||'Fluxa'))
 watch(()=>route.fullPath,()=>{drawer.value=false;scheduleCounts()})
 /**
@@ -77,7 +82,7 @@ onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.remo
     <button v-if="drawer&&!immersive" class="sidebar-scrim" aria-label="关闭导航" @click="drawer=false"/>
     <aside v-if="!immersive" class="sidebar" :class="{'is-open':drawer,'is-collapsed':collapsed}">
       <div class="sb-head"><RouterLink :to="homePath" class="sb-brand" aria-label="Fluxa"><img class="sb-logo-img" :src="logoLight" alt="fluxa"/><img class="sb-logo-img sb-logo-dark" :src="logoDark" alt=""/></RouterLink><button class="icon-btn sb-collapse desktop-only" title="隐藏菜单" aria-label="隐藏菜单" @click="toggleSidebar"><PanelLeftClose :size="15"/></button><button class="icon-btn mobile-only" aria-label="关闭导航" @click="drawer=false"><X :size="15"/></button></div>
-      <nav class="sb-nav" aria-label="主导航"><div v-for="group in groups" :key="group.title"><div class="nav-group">{{group.title}}</div><template v-for="item in group.items" :key="item.to"><RouterLink :to="item.to" class="nav-item" :class="{active:active===item.to}"><component :is="item.icon" :size="15"/><span>{{item.label}}</span><span v-if="item.count!=null" class="nav-badge" :class="{danger:item.danger&&item.count}">{{item.count}}</span></RouterLink><DatasetFolderTree v-if="item.to==='/prep/datasets'"/></template><FlowFolderTree v-if="group.title==='数据开发'"/><BiFolderTree v-if="group.title==='数据分析'"/></div></nav>
+      <nav class="sb-nav" aria-label="主导航"><div v-for="group in groups" :key="group.title"><div class="nav-group">{{group.title}}</div><template v-for="item in group.items" :key="item.to"><RouterLink :to="item.to" class="nav-item" :class="{active:active===item.to}"><component :is="item.icon" :size="15"/><span>{{item.label}}</span><span v-if="item.count!=null" class="nav-badge" :class="{danger:item.danger&&item.count}">{{item.count}}</span></RouterLink><DatasetFolderTree v-if="item.to==='/prep/datasets'"/></template><FlowFolderTree v-if="group.title==='数据开发'"/><BiFolderTree v-if="group.title==='数据分析'"/><AgentConversationTree v-if="group.title==='智能体'"/></div></nav>
       <div class="sb-foot"><span class="svc" :class="{disconnected:!store.connected}"><i class="svc-dot"/>{{store.connected?'服务已连接':'服务未连接'}}</span><button class="icon-btn" title="刷新" aria-label="刷新" @click="refresh"><RefreshCw :size="13"/></button></div>
     </aside>
     <div class="main"><header class="app-toolbar"><button v-if="!immersive" class="icon-btn mobile-only" aria-label="打开导航" @click="drawer=true"><Menu :size="16"/></button><button v-if="collapsed" class="icon-btn desktop-only" title="显示菜单" aria-label="显示菜单" @click="toggleSidebar"><PanelLeftOpen :size="15"/></button><span class="tb-title">{{title}}</span><div class="tb-actions"><button class="icon-btn" title="切换主题" aria-label="切换主题" @click="toggleTheme"><SunMoon :size="15"/></button><AppSwitcher @profile="profile=true" @password="openPassword" @signout="signOut"/></div></header>

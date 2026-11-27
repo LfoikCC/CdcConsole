@@ -1,0 +1,221 @@
+package com.cdcplatform.api;
+
+import com.cdcplatform.config.AgentProperties;
+import com.cdcplatform.model.PageResult;
+import com.cdcplatform.model.agent.AgentModels.Config;
+import com.cdcplatform.model.agent.AgentModels.Conversation;
+import com.cdcplatform.repository.AgentRepository;
+import com.cdcplatform.service.agent.AgentChatService;
+import com.cdcplatform.service.agent.AgentPromptBuilder;
+import com.cdcplatform.service.agent.AgentStreamRegistry;
+import com.cdcplatform.service.agent.OpenAiCompatibleClient;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 智能体应用接口。所有会话按当前登录用户隔离；配置接口单独限管理员。 */
+@RestController
+@RequestMapping("/api/agent")
+public class AgentController {
+    private final AgentRepository repo;
+    private final AgentChatService chats;
+    private final AgentStreamRegistry streams;
+    private final AgentPromptBuilder prompts;
+    private final OpenAiCompatibleClient client;
+    private final AgentProperties defaults;
+
+    public AgentController(AgentRepository repo, AgentChatService chats, AgentStreamRegistry streams,
+                           AgentPromptBuilder prompts, OpenAiCompatibleClient client, AgentProperties defaults) {
+        this.repo = repo;
+        this.chats = chats;
+        this.streams = streams;
+        this.prompts = prompts;
+        this.client = client;
+        this.defaults = defaults;
+    }
+
+    @GetMapping("/status")
+    Map<String, Object> status() {
+        Config config = repo.config();
+        boolean configured = config.enabled() && notBlank(config.baseUrl()) && notBlank(config.model());
+        return Map.of("configured", configured, "model", config.model() == null ? "" : config.model());
+    }
+
+    @GetMapping("/config")
+    Object config() { return repo.config().publicView(); }
+
+    @PutMapping("/config")
+    Object saveConfig(@RequestBody Map<String, Object> body) {
+        Config current = repo.config();
+        String apiKey = body.get("apiKey") == null ? current.apiKey() : String.valueOf(body.get("apiKey"));
+        if (apiKey.isBlank()) apiKey = current.apiKey(); // 留空表示保留原密钥，与邮件设置一致
+        Config next = new Config(
+                bool(body.get("enabled"), current.enabled()),
+                text(body.get("baseUrl"), current.baseUrl()),
+                apiKey,
+                text(body.get("model"), current.model()),
+                integer(body.get("maxTokens"), current.maxTokens()),
+                integer(body.get("timeoutSeconds"), current.timeoutSeconds()));
+        repo.saveConfig(next);
+        return next.publicView();
+    }
+
+    @PostMapping("/config/test")
+    Map<String, Object> testConfig() {
+        Config config = repo.config();
+        if (!notBlank(config.baseUrl()) || !notBlank(config.model())) {
+            throw new IllegalStateException("请先填写服务地址与模型名称");
+        }
+        try {
+            client.stream(config, prompts.build(List.of(), "ping"), text -> { }, text -> { });
+            return Map.of("ok", true);
+        } catch (Exception e) {
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            return Map.of("ok", false, "message", message.length() > 300 ? message.substring(0, 300) : message);
+        }
+    }
+
+    @GetMapping("/conversations")
+    PageResult<Conversation> conversations(@RequestParam(required = false) String keyword,
+                                           @RequestParam(defaultValue = "0") int page,
+                                           @RequestParam(defaultValue = "30") int size,
+                                           Authentication authentication) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        long total = repo.countConversations(userId(authentication), keyword);
+        List<Conversation> items = repo.conversations(userId(authentication), keyword, safePage, safeSize);
+        int totalPages = total == 0 ? 0 : (int) Math.ceil((double) total / safeSize);
+        return new PageResult<>(items, total, safePage, safeSize, totalPages);
+    }
+
+    @PostMapping("/conversations")
+    ResponseEntity<Conversation> create(@RequestBody(required = false) Map<String, String> body,
+                                        Authentication authentication) {
+        String title = body == null || body.get("title") == null || body.get("title").isBlank()
+                ? "新对话" : body.get("title").strip();
+        Long folderId = body == null || body.get("folderId") == null ? null : Long.valueOf(body.get("folderId"));
+        long id = repo.nextId();
+        repo.createConversation(id, userId(authentication), title, folderId);
+        return ResponseEntity.status(HttpStatus.CREATED).body(repo.conversation(id, userId(authentication)).orElseThrow());
+    }
+
+    @PatchMapping("/conversations/{id}")
+    Conversation rename(@PathVariable long id, @RequestBody Map<String, Object> body,
+                        Authentication authentication) {
+        chats.requireConversation(id, userId(authentication));
+        if (body.get("title") != null) {
+            String title = String.valueOf(body.get("title")).strip();
+            if (title.isEmpty()) throw new IllegalArgumentException("名称不能为空");
+            repo.renameConversation(id, userId(authentication), title.length() > 120 ? title.substring(0, 120) : title);
+        }
+        if (body.containsKey("folderId")) {
+            Object raw = body.get("folderId");
+            Long folderId = raw == null ? null : Long.valueOf(String.valueOf(raw));
+            if (folderId != null && repo.folder(folderId, userId(authentication)).isEmpty()) {
+                throw new IllegalArgumentException("目标项目不存在");
+            }
+            repo.moveConversation(id, userId(authentication), folderId);
+        }
+        return repo.conversation(id, userId(authentication)).orElseThrow();
+    }
+
+    @GetMapping("/folders")
+    List<com.cdcplatform.model.agent.AgentModels.Folder> folders(Authentication authentication) {
+        return repo.folders(userId(authentication));
+    }
+
+    @PostMapping("/folders")
+    ResponseEntity<com.cdcplatform.model.agent.AgentModels.Folder> createFolder(
+            @RequestBody Map<String, Object> body, Authentication authentication) {
+        String name = body.get("name") == null ? "" : String.valueOf(body.get("name")).strip();
+        if (name.isEmpty()) throw new IllegalArgumentException("项目名称不能为空");
+        Long parentId = body.get("parentId") == null ? null : Long.valueOf(String.valueOf(body.get("parentId")));
+        if (parentId != null && repo.folder(parentId, userId(authentication)).isEmpty()) {
+            throw new IllegalArgumentException("上级项目不存在");
+        }
+        long id = repo.nextId();
+        repo.createFolder(id, userId(authentication), name, parentId);
+        return ResponseEntity.status(HttpStatus.CREATED).body(repo.folder(id, userId(authentication)).orElseThrow());
+    }
+
+    @PutMapping("/folders/{id}")
+    com.cdcplatform.model.agent.AgentModels.Folder renameFolder(@PathVariable long id,
+            @RequestBody Map<String, String> body, Authentication authentication) {
+        String name = body.get("name") == null ? "" : body.get("name").strip();
+        if (name.isEmpty()) throw new IllegalArgumentException("项目名称不能为空");
+        if (repo.folder(id, userId(authentication)).isEmpty()) throw new IllegalArgumentException("项目不存在");
+        repo.renameFolder(id, userId(authentication), name.length() > 120 ? name.substring(0, 120) : name);
+        return repo.folder(id, userId(authentication)).orElseThrow();
+    }
+
+    @DeleteMapping("/folders/{id}")
+    ResponseEntity<Void> deleteFolder(@PathVariable long id, Authentication authentication) {
+        if (repo.folder(id, userId(authentication)).isEmpty()) throw new IllegalArgumentException("项目不存在");
+        repo.deleteFolder(id, userId(authentication));
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/conversations/{id}")
+    ResponseEntity<Void> delete(@PathVariable long id, Authentication authentication) {
+        chats.requireConversation(id, userId(authentication));
+        repo.deleteConversation(id, userId(authentication));
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/conversations/{id}/messages")
+    Map<String, Object> messages(@PathVariable long id, Authentication authentication) {
+        return Map.of("conversation", chats.requireConversation(id, userId(authentication)),
+                "messages", repo.messages(id));
+    }
+
+    @PostMapping("/conversations/{id}/messages")
+    ResponseEntity<AgentChatService.SentMessage> send(@PathVariable long id,
+                                                       @RequestBody Map<String, String> body,
+                                                       Authentication authentication) {
+        String content = body.get("content");
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .body(chats.send(userId(authentication), id, content));
+    }
+
+    @GetMapping(value = "/messages/{id}/stream", produces = "text/event-stream")
+    SseEmitter stream(@PathVariable long id, Authentication authentication) {
+        chats.requireMessage(id, userId(authentication));
+        return streams.subscribe(id);
+    }
+
+    @PostMapping("/messages/{id}/stop")
+    ResponseEntity<Void> stop(@PathVariable long id, Authentication authentication) {
+        chats.stop(userId(authentication), id);
+        return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/messages/{id}/regenerate")
+    Map<String, Object> regenerate(@PathVariable long id, Authentication authentication) {
+        return Map.of("assistantId", chats.regenerate(userId(authentication), id));
+    }
+
+    private static long userId(Authentication authentication) {
+        Object principal = authentication == null ? null : authentication.getPrincipal();
+        if (principal instanceof com.cdcplatform.service.ConsoleIdentityService.User user) return user.id();
+        throw new IllegalStateException("无法识别当前用户");
+    }
+
+    private static boolean notBlank(String text) { return text != null && !text.isBlank(); }
+    private static String text(Object value, String fallback) {
+        return value == null ? fallback : String.valueOf(value).strip();
+    }
+    private static boolean bool(Object value, boolean fallback) {
+        return value == null ? fallback : Boolean.parseBoolean(String.valueOf(value));
+    }
+    private static int integer(Object value, int fallback) {
+        if (value == null) return fallback;
+        try { return Integer.parseInt(String.valueOf(value)); }
+        catch (NumberFormatException e) { return fallback; }
+    }
+}

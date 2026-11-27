@@ -60,6 +60,16 @@ cdc:
     max-rows: ${CDC_BI_MAX_ROWS:20000}
     query-timeout-seconds: ${CDC_BI_QUERY_TIMEOUT:30}
     max-cards-per-dashboard: ${CDC_BI_MAX_CARDS:40}
+  # 智能体：运行期设置页可覆盖；这里给容器部署一个环境变量兜底
+  agent:
+    enabled: ${CDC_AGENT_ENABLED:false}
+    base-url: ${CDC_AGENT_BASE_URL:}
+    api-key: ${CDC_AGENT_API_KEY:}
+    model: ${CDC_AGENT_MODEL:}
+    max-tokens: ${CDC_AGENT_MAX_TOKENS:2048}
+    timeout-seconds: ${CDC_AGENT_TIMEOUT:120}
+    max-context-messages: ${CDC_AGENT_CONTEXT_MESSAGES:20}
+    max-context-chars: ${CDC_AGENT_CONTEXT_CHARS:24000}
   dataset:
     directory: ${CDC_DATA_DIR:./data}/datasets
     storage-schema: ${CDC_DATASET_SCHEMA:DATASET_STORE}

@@ -11,6 +11,8 @@ public class SpaController {
             // 数据开发：这些路径必须在这里登记，否则前端能跳过去、一刷新就是 404
             "/dev", "/dev/flows", "/dev/flows/new", "/dev/flows/{id}", "/dev/flows/{id}/edit", "/dev/flows/{id}/runs/{runId}",
             // 数据分析：同上，刷新必须能落回 SPA
-            "/bi", "/bi/dashboards", "/bi/dashboards/{id}", "/bi/dashboards/{id}/edit"})
+            "/bi", "/bi/dashboards", "/bi/dashboards/{id}", "/bi/dashboards/{id}/edit",
+            // 智能体：刷新也要落回 SPA
+            "/agent", "/agent/chat"})
     public String frontend() { return "forward:/index.html"; }
 }

@@ -54,6 +54,35 @@ describe('ComputedFieldDialog', () => {
     })
   })
 
+  it('reports a formula syntax error on confirm instead of accepting it', async () => {
+    const wrapper = mountDialog()
+
+    await wrapper.find('.cf-input').setValue('条件金额')
+    await wrapper.find('.select-trigger').trigger('click')
+    await wrapper.find('[role=option]').trigger('click')
+    // 缺 END：过去点确定能过，等字段拖到卡片才报错
+    await wrapper.find('.cf-code').setValue("case when {status} = '1020' then {amount}")
+    await button(wrapper, '确定').trigger('click')
+
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.find('.cf-error').text()).toContain('CASE 表达式缺少 END')
+    expect(CdcMessage.warning).toHaveBeenCalled()
+  })
+
+  it('accepts a complete CASE expression', async () => {
+    const wrapper = mountDialog()
+
+    await wrapper.find('.cf-input').setValue('条件金额')
+    await wrapper.find('.select-trigger').trigger('click')
+    await wrapper.find('[role=option]').trigger('click')
+    const expr = "case when {status} = '1020' then {amount} else 0 end"
+    await wrapper.find('.cf-code').setValue(expr)
+    await button(wrapper, '确定').trigger('click')
+
+    expect(wrapper.emitted('submit')[0][0].expr).toBe(expr)
+    expect(wrapper.find('.cf-error').exists()).toBe(false)
+  })
+
   it('refuses duplicate or colliding names', async () => {
     const wrapper = mountDialog({ computed: [{ name: '客单价', type: 'NUMBER', expr: 'SUM({amount})' }] })
 

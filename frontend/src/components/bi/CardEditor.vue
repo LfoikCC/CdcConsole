@@ -1,8 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, Filter, FunctionSquare, Hash, Plus, Search, Type, X } from 'lucide-vue-next'
+import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, Eye, Filter, FunctionSquare, Hash, Plus, Search, Type, X } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../ui/feedback'
+import DatabaseBrand from '../DatabaseBrand.vue'
 import { dashboardConditions } from './biFilters'
 import {
   AGG_FUNCTIONS, AXIS_TYPES, BAR_COLOR_THEMES, BAR_WIDTH_MIN, BAR_WIDTH_MAX, BAR_WIDTH_DEFAULT,
@@ -17,6 +18,7 @@ import {
 } from './biCards'
 import BiCardView from './BiCardView.vue'
 import ComputedFieldDialog from './ComputedFieldDialog.vue'
+import DatasetOverviewDialog from './DatasetOverviewDialog.vue'
 
 /**
  * 卡片编辑器：数据集 → 绘制 → 预览 → 可视化 四栏。
@@ -39,6 +41,11 @@ const loadingDetail = ref(false)
 const rowCount = ref(null)
 const switchOpen = ref(false)
 const switchTarget = ref(null)
+const switchKeyword = ref('')
+/** 数据集概览：点面板 / 切换列表里的数据集名称就地看元信息和前 30 行 */
+const previewDatasetOpen = ref(false)
+const previewDatasetId = ref(null)
+const accounts = ref([])
 const keyword = ref('')
 const dragging = ref(null)
 const hoverZone = ref('')
@@ -77,6 +84,21 @@ let previewTimer = null
 let previewSeq = 0
 
 const dataset = computed(() => props.datasets.find(item => item.id === props.card.datasetId) || null)
+
+const DATASET_TYPE_BADGE = { TABLE: '直连库表', SQL: '自定义查询', EXCEL: 'Excel 导入', EXTRACT: '离线数据集' }
+
+/** 库表看数据账户类型，Excel 直接给 Excel 图标（与新建卡片弹窗同一套映射）。 */
+const accountTypes = computed(() => new Map(accounts.value.map(item => [Number(item.id), item.accountType])))
+function brandOf(item) {
+  if (!item) return ''
+  if (item.datasetType === 'EXCEL') return 'EXCEL'
+  return accountTypes.value.get(Number(item.accountId)) || ''
+}
+const switchDatasets = computed(() => props.datasets.filter(item => {
+  const key = switchKeyword.value.trim().toLowerCase()
+  return !key || (item.name || '').toLowerCase().includes(key)
+}))
+
 const config = computed(() => props.card.config || {})
 // 老卡片没存 limit：按「不限制」处理，否则后端会退回 200 行，图表看着像少了数据。
 // 必须在 watcher 之前改完，否则挂载时还会因为这次修改再触发一次取数。
@@ -147,6 +169,8 @@ watch(() => cardRequirement(props.card).complete, complete => {
 onMounted(() => {
   const saved = Number(localStorage.getItem('cdc.bi.drawWidth'))
   if (saved >= DRAW_MIN && saved <= DRAW_MAX) drawWidth.value = saved
+  // 数据源 logo 要按数据账户类型选，账号列表只取这一次
+  api('/accounts?size=200').then(body => { accounts.value = body.items || [] }).catch(() => {})
   // 打开已有卡片时配置没有变化，watch 不会触发，得主动取一次数，否则预览一直是空的
   if (props.card.datasetId != null) runPreview()
   document.addEventListener('pointerdown', onDocPointerDown)
@@ -531,7 +555,14 @@ async function loadDetail() {
 
 function openDatasetSwitch() {
   switchTarget.value = props.card.datasetId
+  switchKeyword.value = ''
   switchOpen.value = true
+}
+
+/** 点数据集名称：只看概览，不改当前卡片用的数据集。 */
+function openDatasetOverview(id) {
+  previewDatasetId.value = id
+  previewDatasetOpen.value = true
 }
 
 /** 换数据集后旧字段全对不上，维度/度量/筛选/排序一起清掉。 */
@@ -1235,7 +1266,10 @@ function onPreviewPage({ offset }) {
     <section class="bi-ce-col bi-ce-dataset" aria-label="数据集与字段">
       <div class="bi-ce-ds">
         <div class="bi-ce-ds-head">
-          <span class="bi-ce-ds-name">{{ dataset?.name || '未选择数据集' }}</span>
+          <DatabaseBrand v-if="dataset" :type="brandOf(dataset)" class="bi-ce-ds-brand"/>
+          <button v-if="dataset" type="button" class="bi-ce-ds-name" :title="`查看「${dataset.name}」概览`"
+                  @click="openDatasetOverview(dataset.id)">{{ dataset.name }}</button>
+          <span v-else class="bi-ce-ds-name">未选择数据集</span>
           <button class="icon-btn" title="切换数据集" aria-label="切换数据集" @click="openDatasetSwitch">
             <ArrowLeftRight :size="14"/>
           </button>
@@ -1585,12 +1619,28 @@ function onPreviewPage({ offset }) {
       </div>
     </Teleport>
 
-    <cdc-modal v-model="switchOpen" title="切换数据集" width="440px">
-      <cdc-select v-model="switchTarget" filterable style="width:100%" aria-label="选择数据集">
-        <cdc-option v-for="item in datasets" :key="item.id"
-                    :label="`${item.name}（${DATASET_LABELS[item.datasetType] || item.datasetType}）`"
-                    :value="item.id"/>
-      </cdc-select>
+    <cdc-modal v-model="switchOpen" title="切换数据集" width="480px">
+      <div class="bi-switch-search">
+        <Search :size="12"/>
+        <input v-model="switchKeyword" placeholder="搜索数据集" aria-label="搜索数据集"/>
+      </div>
+      <div class="bi-switch-list" role="listbox" aria-label="数据集">
+        <div v-for="item in switchDatasets" :key="item.id" role="option"
+             class="bi-switch-row" :class="{ 'is-active': item.id === switchTarget }"
+             :aria-selected="item.id === switchTarget" @click="switchTarget = item.id">
+          <DatabaseBrand :type="brandOf(item)" class="bi-switch-logo"/>
+          <span class="bi-switch-name" :title="item.name">{{ item.name }}</span>
+          <span class="bi-pick-badge" :class="'is-' + String(item.datasetType || '').toLowerCase()">
+            {{ DATASET_TYPE_BADGE[item.datasetType] || DATASET_LABELS[item.datasetType] || item.datasetType }}
+          </span>
+          <!-- 预览单独成按钮：点整行只是选中要切换的数据集，避免误触打开概览 -->
+          <button type="button" class="bi-switch-preview" :title="`预览「${item.name}」`"
+                  :aria-label="`预览「${item.name}」`" @click.stop="openDatasetOverview(item.id)">
+            <Eye :size="13"/>
+          </button>
+        </div>
+        <p v-if="!switchDatasets.length" class="bi-switch-none">没有匹配的数据集</p>
+      </div>
       <template #footer>
         <button class="btn btn-ghost" @click="switchOpen = false">取消</button>
         <span style="flex:1"/>
@@ -1997,7 +2047,7 @@ function onPreviewPage({ offset }) {
             </button>
             <div v-if="openGroups.column" class="bi-prop-body">
               <div class="bi-prop-field">
-                <span class="bi-prop-help">拖动表头右侧的分隔线调整列宽，双击分隔线恢复该列自适应。</span>
+                <span class="bi-prop-help">拖动表头右侧的分隔线调整列宽，双击分隔线恢复该列默认宽度。</span>
                 <button type="button" class="btn btn-ghost btn-sm" :disabled="!hasColumnWidths"
                         @click="resetColumnWidths">恢复自适应</button>
               </div>
@@ -2006,5 +2056,7 @@ function onPreviewPage({ offset }) {
         </template>
       </template>
     </section>
+
+    <DatasetOverviewDialog v-model="previewDatasetOpen" :dataset-id="previewDatasetId" :datasets="datasets"/>
   </div>
 </template>

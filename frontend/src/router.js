@@ -45,7 +45,12 @@ const router = createRouter({
     { path: '/bi', redirect: '/bi/dashboards' },
     { path: '/bi/dashboards', component: () => import('./views/bi/DashboardsView.vue'), meta: { title: '数据看板' } },
     { path: '/bi/dashboards/:id/edit', component: () => import('./views/bi/DashboardEditorView.vue'), meta: { title: '编辑看板', requiresAdmin: true, immersive: true } },
-    { path: '/bi/dashboards/:id', component: () => import('./views/bi/DashboardDetailView.vue'), meta: { title: '看板详情' } }
+    { path: '/bi/dashboards/:id', component: () => import('./views/bi/DashboardDetailView.vue'), meta: { title: '看板详情' } },
+
+    // 智能体：当前会话走 ?c= 传，不用 /agent/chat/:id，
+    // 否则 App.vue 的 <RouterView :key="route.path"> 会在切换会话时整页重挂、把流打断
+    { path: '/agent', redirect: '/agent/chat' },
+    { path: '/agent/chat', component: () => import('./views/agent/AgentChatView.vue'), meta: { title: 'AI 对话' } }
   ]
 })
 router.beforeEach(async to => {

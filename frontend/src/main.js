@@ -9,6 +9,8 @@ import './metabase-theme.css'
 import './styles/dev.css'
 // 数据分析：看板网格与卡片
 import './styles/bi.css'
+// 智能体：会话列表、消息流与代码块
+import './styles/agent.css'
 import App from './App.vue'
 import router from './router'
 import { initializeTheme } from './theme'

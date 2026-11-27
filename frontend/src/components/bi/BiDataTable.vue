@@ -77,6 +77,8 @@ const scrollTop = ref(0)
 // ---------------------------------------------------------------- 列宽拖拽
 /** 一列最窄多少：再窄表头就只剩省略号了，拖到这儿停住 */
 const MIN_COL_W = 56
+/** 没有配置宽度的列（新增字段）在固定布局下用的默认宽度 */
+const DEFAULT_COL_W = 140
 /** 自动换行时行高不固定，就不能再按固定行高做虚拟滚动了；超过这个行数直接截断并提示 */
 const WRAP_LIMIT = 1000
 
@@ -94,56 +96,131 @@ const columnKeys = computed(() => {
 /** 拖拽中的临时列宽，松手才抛给上层；没拖的时候读卡片配置。 */
 const dragging = ref(null)
 const overrides = ref({})
+/**
+ * 打开自动换行那一刻量下来的列宽。
+ *
+ * <p>折行会让 auto 布局重算宽度（宽列被压窄、窄列被撑开），用户看到的就是
+ * 「一开换行列宽全变了」。量一份冻在这里，折行时按它排版，列宽就不动了。
+ */
+const wrapFreeze = ref({})
+
+/**
+ * 列宽优先级：拖拽临时值 > 卡片配置 > 换行冻结值。
+ *
+ * <p>三个来源都守 MIN_COL_W 这一个下限：换行冻结值在量的时候就按它夹过了，
+ * 这样存进配置的宽度不会被重新读取时判成非法值。
+ */
 const widths = computed(() => {
   const saved = props.options?.columnWidths || {}
   const result = {}
   columnKeys.value.forEach(key => {
-    const raw = overrides.value[key] ?? Number(saved[key])
+    let raw = overrides.value[key]
+    if (raw == null) {
+      const configured = saved[key] == null ? NaN : Number(saved[key])
+      raw = Number.isFinite(configured) ? configured : wrapFreeze.value[key]
+    }
     if (Number.isFinite(raw) && raw >= MIN_COL_W) result[key] = Math.round(raw)
   })
-  return result
+  // 手动调过列宽后表格是 fixed 布局：其余列已经占满宽度，没有宽度的列（新增的字段、
+  // 刚双击恢复的列）会被浏览器算成 0 px，看起来就像字段没加进表里。补一个默认宽度，
+  // 表格随之变宽、出现横向滚动，新列至少看得见。
+  if (!Object.keys(result).length) return result
+  const next = { ...result }
+  columnKeys.value.forEach(key => {
+    if (next[key] == null) next[key] = DEFAULT_COL_W
+  })
+  return next
 })
 /** 有自定义列宽才切 table-layout: fixed：auto 布局下 col 宽度只是建议值，长内容会把列撑回去 */
 const hasFixedCols = computed(() => Object.keys(widths.value).length > 0)
+
+/** 占位行 / 空态要横跨的列数：数据列 + 序号列。 */
+const colSpan = computed(() => columns.value.length + (showIndex.value ? 1 : 0))
 
 function colStyle(index) {
   const width = widths.value[columnKeys.value[index]]
   return width ? { width: `${width}px` } : null
 }
 
+/**
+ * 把多出来的宽度按现有比例摊给指定列。
+ *
+ * <p>拖窄之后表格总宽不够铺满容器时用它：缺口全部给这些列，其余列一个像素都不动。
+ * 最后一列吃掉四舍五入的零头，加起来正好等于容器宽度，右边不会留白。
+ */
+function spreadWidth(map, keys, extra) {
+  const pool = keys.filter(key => map[key] != null)
+  const total = pool.reduce((sum, key) => sum + map[key], 0)
+  if (!pool.length || !total) return map
+  const next = { ...map }
+  let given = 0
+  pool.forEach((key, index) => {
+    const add = index === pool.length - 1 ? extra - given : Math.round(extra * map[key] / total)
+    next[key] = map[key] + add
+    given += add
+  })
+  return next
+}
+
 function startResize(index, event) {
   const ths = [...(wrap.value?.querySelectorAll('thead th') || [])]
   const skip = showIndex.value ? 1 : 0
-  // 首次拖拽：把每列的实际宽度都拍下来，fixed 布局才有完整输入。
-  // 不要为了「塞进卡片宽度」去等比缩放：列多时会被压到最小宽度，全部变成省略号，
-  // 而且缩完总宽又超了容器，白缩一次。保持原宽度，宽出来的照旧横向滚动。
-  const base = { ...widths.value }
-  ths.slice(skip).forEach((cell, i) => {
-    const key = columnKeys.value[i]
-    if (key && base[key] == null) base[key] = Math.round(cell.getBoundingClientRect().width)
+  // 每次拖拽都重新量一遍实际宽度：列宽可能被浏览器按容器摊过，
+  // 配置里的值不等于屏幕上看到的宽度，拿配置当基准一拖就会跳。
+  const base = {}
+  let indexWidth = 0
+  ths.forEach((cell, i) => {
+    const measured = Math.round(cell.getBoundingClientRect().width)
+    if (i < skip) {
+      indexWidth = measured
+      return
+    }
+    const key = columnKeys.value[i - skip]
+    // 量不到（隐藏渲染 / 无布局环境）就退回配置值，至少不会把基准弄丢
+    const width = measured > 0 ? measured : (widths.value[key] || 0)
+    if (key && width > 0) base[key] = Math.max(Math.round(width), MIN_COL_W)
   })
+  // 表格能用的宽度 = 容器宽 - 行序号列；拖窄到总宽小于它就是「装不满」了
+  const avail = Math.max(0, Math.round((wrap.value?.clientWidth || 0) - indexWidth))
   overrides.value = base
-  dragging.value = { index, key: columnKeys.value[index], startX: event.clientX, base }
-  event.currentTarget?.setPointerCapture?.(event.pointerId)
+  dragging.value = { index, key: columnKeys.value[index], startX: event.clientX, base, avail }
+  // 先挂监听再捕获指针：setPointerCapture 在某些合成事件下会抛 NotFoundError，
+  // 放在前面一旦抛异常，后面的监听就挂不上，整个拖拽会静默失效。
   window.addEventListener('pointermove', onResizeMove, true)
   window.addEventListener('pointerup', endResize, true)
   window.addEventListener('pointercancel', endResize, true)
+  try {
+    event.currentTarget?.setPointerCapture?.(event.pointerId)
+  } catch {
+    // 拿不到指针就算了：move/up 走的是 window 监听，不依赖捕获
+  }
 }
 
 function onResizeMove(event) {
   const state = dragging.value
   if (!state) return
-  const dx = event.clientX - state.startX
-  const current = state.base[state.key] || MIN_COL_W
-  const nextKey = columnKeys.value[state.index + 1]
-  if (nextKey && state.base[nextKey] != null) {
-    // 和右邻列互相让：一列变宽另一列就变窄，表宽不变，不会把卡片撑出横向滚动条
-    const sum = current + state.base[nextKey]
-    const width = Math.max(MIN_COL_W, Math.min(sum - MIN_COL_W, current + dx))
-    overrides.value = { ...state.base, [state.key]: Math.round(width), [nextKey]: Math.round(sum - width) }
+  // 只改被拖的这列：后面的列宽度不动，整体跟着往右让位。
+  // 拖宽时表格变宽（超容器就出横向滚动条），不去压右邻列。
+  const start = state.base[state.key] || MIN_COL_W
+  const width = Math.max(MIN_COL_W, Math.round(start + (event.clientX - state.startX)))
+  const map = { ...state.base, [state.key]: width }
+  const keys = columnKeys.value
+  const sum = keys.reduce((total, key) => total + (map[key] || 0), 0)
+  // 拖窄到装不满容器：缺口摊给右边的所有列（右边没有列就摊回其余列），
+  // 让表格始终铺满，不会在右侧留一条空白。
+  if (state.avail > 0 && sum < state.avail) {
+    const right = keys.slice(state.index + 1)
+    const targets = right.some(key => map[key] != null)
+      ? right
+      : keys.filter(key => key !== state.key)
+    if (!targets.length) {
+      overrides.value = { ...map, [state.key]: width + (state.avail - sum) }
+      return
+    }
+    overrides.value = spreadWidth(map, targets, state.avail - sum)
     return
   }
-  overrides.value = { ...state.base, [state.key]: Math.max(MIN_COL_W, Math.round(current + dx)) }
+  overrides.value = map
 }
 
 function endResize() {
@@ -168,13 +245,76 @@ function pruneWidths(raw) {
   return next
 }
 
-/** 双击分隔线：这一列回到自适应，其余列保留自定义宽度。 */
+/**
+ * 双击分隔线：这一列回到默认宽度，其余列保留自定义宽度。
+ *
+ * <p>只从配置里取其余列的宽度，不能拿 widths 当来源——那里面已经补过默认值，
+ * 会把别的列一起写成固定宽度。
+ */
 function resetColumn(index) {
   const key = columnKeys.value[index]
+  const saved = props.options?.columnWidths || {}
   const next = {}
-  Object.entries(widths.value).forEach(([name, value]) => { if (name !== key) next[name] = value })
+  columnKeys.value.forEach(name => {
+    if (name === key) return
+    const value = Math.round(Number(saved[name]))
+    if (Number.isFinite(value) && value >= MIN_COL_W) next[name] = value
+  })
+  // 换行时冻结的宽度也要一起清掉，否则它还会把这一列钉回原来的像素宽度
+  if (wrapFreeze.value[key] != null) {
+    const frozen = { ...wrapFreeze.value }
+    delete frozen[key]
+    wrapFreeze.value = frozen
+  }
   emit('column-widths', next)
 }
+
+/**
+ * 按「还没折行」的样子把每列实际宽度量一遍。
+ *
+ * <p>做法是把 is-wrap 类临时摘掉再量：同一帧内加回去，浏览器来不及重绘，
+ * 用户看不到中间态。量到的就是开换行前的列宽，冻住之后折行只折行、不改列宽。
+ */
+function freezeWidths() {
+  const box = wrap.value?.closest('.bi-table-box')
+  const table = wrap.value?.querySelector('table.bi-table')
+  if (!box || !table) return
+  const wrapped = box.classList.contains('is-wrap')
+  if (wrapped) box.classList.remove('is-wrap')
+  const cells = [...table.querySelectorAll('thead th')]
+  const snapshot = {}
+  cells.slice(showIndex.value ? 1 : 0).forEach((cell, index) => {
+    const key = columnKeys.value[index]
+    if (!key) return
+    const width = Math.round(cell.getBoundingClientRect().width)
+    // 按最小列宽夹一下：和手拖/配置走同一条规则，存下来再读也不会被判成非法值
+    if (width > 0) snapshot[key] = Math.max(width, MIN_COL_W)
+  })
+  if (wrapped) box.classList.add('is-wrap')
+  wrapFreeze.value = snapshot
+}
+
+/** 列名指纹：只有真的换了一批列才重新量宽度，翻页/刷新数据不算。 */
+const columnSignature = computed(() => columnKeys.value.join('\u0001'))
+
+/**
+ * 自动换行 / 换数据集后排一次宽度快照。
+ *
+ * <p>已经有自定义列宽的卡片不用冻（宽度本来就是定死的），清掉快照免得旧值回流。
+ * flush:'post' 是等 DOM 更新完（is-wrap、新列都到位）再量；immediate 让卡片
+ * 一打开就是「已开换行」时也补量一次，宽度不会因为折行被重排。
+ */
+watch([() => look.value.wrap, columnSignature], ([on]) => {
+  if (!on) {
+    wrapFreeze.value = {}
+    return
+  }
+  if (Object.keys(props.options?.columnWidths || {}).length) {
+    wrapFreeze.value = {}
+    return
+  }
+  freezeWidths()
+}, { flush: 'post', immediate: true })
 
 /** 换行时行高随内容变，虚拟滚动会算错，所以直接关掉；行太多则截断并提示开分页 */
 const virtual = computed(() => !paged.value && !look.value.wrap && source.value.length > VIRTUAL_THRESHOLD)
@@ -349,10 +489,10 @@ function display(value, columnIndex) {
             <th v-for="(column, index) in columns" :key="column"
                 :class="{ 'is-num': numeric.has(index) }">
               <span class="bi-th-label">{{ column }}</span>
-              <!-- 最后一列右边没有下一列可让，就不给手柄了 -->
-              <span v-if="index < columns.length - 1" class="bi-col-resize"
+              <!-- 每一列都给手柄：拖宽只顶开后面的列，最后一列右边没有邻居也一样能拖（表格整体变宽） -->
+              <span class="bi-col-resize"
                     role="separator" aria-orientation="vertical" :aria-label="`调整「${column}」列宽`"
-                    title="拖动调整列宽，双击恢复自适应"
+                    title="拖动调整列宽，双击恢复默认宽度"
                     @pointerdown.stop.prevent="startResize(index, $event)"
                     @dblclick.stop.prevent="resetColumn(index)"/>
             </th>
@@ -360,7 +500,7 @@ function display(value, columnIndex) {
         </thead>
         <tbody>
           <tr v-if="topPad" class="bi-row-pad" aria-hidden="true">
-            <td :colspan="columns.length + (showIndex ? 1 : 0)" :style="{ height: `${topPad}px` }"/>
+            <td :colspan="colSpan" :style="{ height: `${topPad}px` }"/>
           </tr>
           <!-- 斑马纹按「数据行序号」算，不能用 nth-child：占位行会插在 tbody 首尾，奇偶会错位 -->
           <tr v-for="(row, index) in visibleRows" :key="start + index" class="bi-row"
@@ -373,10 +513,10 @@ function display(value, columnIndex) {
             </td>
           </tr>
           <tr v-if="!visibleRows.length" class="bi-row-empty">
-            <td :colspan="columns.length + (showIndex ? 1 : 0)">暂无数据</td>
+            <td :colspan="colSpan">暂无数据</td>
           </tr>
           <tr v-if="bottomPad" class="bi-row-pad" aria-hidden="true">
-            <td :colspan="columns.length + (showIndex ? 1 : 0)" :style="{ height: `${bottomPad}px` }"/>
+            <td :colspan="colSpan" :style="{ height: `${bottomPad}px` }"/>
           </tr>
         </tbody>
       </table>

@@ -25,6 +25,8 @@ public class BackendSecurityConfiguration {
     .requestMatchers("/api/auth/csrf","/api/auth/login").permitAll()
     .requestMatchers(req->req.getRequestURI().startsWith("/api/")&&adminOnly(req)).hasRole("ADMIN")
     .requestMatchers("/api/auth/password","/api/auth/logout").authenticated()
+    // 智能体对话对所有登录用户开放（上面的 adminOnly 已把 /api/agent/config 单独留给管理员）
+    .requestMatchers(req->req.getRequestURI().startsWith("/api/agent/")).authenticated()
     .requestMatchers(req->req.getRequestURI().startsWith("/api/")&&(!req.getMethod().equals("GET")||req.getRequestURI().equals("/api/audit-logs/export"))).hasAnyRole("ADMIN","OPERATOR")
     .requestMatchers("/api/**").authenticated().anyRequest().permitAll())
    .addFilterBefore(new OncePerRequestFilter(){
@@ -43,7 +45,7 @@ public class BackendSecurityConfiguration {
  }
  private static boolean adminOnly(HttpServletRequest req){
   String p=req.getRequestURI(),m=req.getMethod();
-  if(p.startsWith("/api/users")||p.startsWith("/api/mail")||p.equals("/api/settings"))return true;
+  if(p.startsWith("/api/users")||p.startsWith("/api/mail")||p.equals("/api/settings")||p.equals("/api/agent/config"))return true;
   if(m.equals("GET"))return false;
   if(p.equals("/api/auth/password")||p.equals("/api/auth/logout")||p.equals("/api/auth/login"))return false;
   return !p.matches("/api/tasks/\\d+/actions/(start|pause|resume|stop)")&&!p.matches("/api/(sources|targets|accounts)/\\d+/probe")

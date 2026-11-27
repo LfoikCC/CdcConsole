@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  blankFilter, dashboardConditions, filterAppliesTo, filterConditions, filterName, filterSummary,
-  normalizeFilter, quickRange
+  applyFilterDefaults, blankFilter, dashboardConditions, filterAppliesTo, filterConditions,
+  filterName, filterSummary, normalizeFilter, quickRange, withFilterDefaults
 } from './biFilters'
 
 describe('看板筛选器：结构', () => {
@@ -143,6 +143,53 @@ describe('看板筛选器：快捷日期与文案', () => {
     expect(quickRange('thisQuarter', today)).toEqual(['2026-10-01', '2026-12-31'])
     expect(quickRange('thisYear', today)).toEqual(['2026-01-01', '2026-12-31'])
     expect(quickRange('', today)).toEqual(['', ''])
+  })
+
+  it('默认值：只有打开开关才套用', () => {
+    const off = { ...blankFilter('condition'), column: 'status', keyword: '', defaults: { ...blankFilter().defaults, keyword: '已完成' } }
+    expect(withFilterDefaults(off).keyword).toBe('')
+
+    const on = { ...off, defaults: { ...off.defaults, enabled: true } }
+    expect(withFilterDefaults(on).keyword).toBe('已完成')
+    // 不改原对象：运行时值单独一份
+    expect(on.keyword).toBe('')
+  })
+
+  it('默认值：按类型套进对应的运行时字段', () => {
+    const select = { ...blankFilter('select'), column: 'status', values: [] }
+    select.defaults = { ...select.defaults, enabled: true, values: ['已完成', '处理中'] }
+    expect(withFilterDefaults(select).values).toEqual(['已完成', '处理中'])
+
+    const range = { ...blankFilter('range'), column: 'amount', from: '', to: '' }
+    range.defaults = { ...range.defaults, enabled: true, from: '100', to: '200' }
+    expect(withFilterDefaults(range)).toMatchObject({ from: '100', to: '200' })
+
+    // 日期固定值
+    const fixed = { ...blankFilter('date'), column: 'day', from: '', to: '', quick: '' }
+    fixed.defaults = { ...fixed.defaults, enabled: true, from: '2026-01-01', to: '2026-01-31' }
+    expect(withFilterDefaults(fixed)).toMatchObject({ from: '2026-01-01', to: '2026-01-31', quick: '' })
+  })
+
+  it('默认值：动态日期按打开当天重算', () => {
+    const filter = { ...blankFilter('date'), column: 'day', from: '', to: '', quick: '' }
+    filter.defaults = { ...filter.defaults, enabled: true, quick: 'last30' }
+    const today = new Date(2026, 10, 6)
+    expect(withFilterDefaults(filter, today)).toMatchObject({
+      quick: 'last30', from: '2026-10-08', to: '2026-11-06'
+    })
+    // 换一天再打开，区间跟着走
+    const later = new Date(2026, 10, 16)
+    expect(withFilterDefaults(filter, later)).toMatchObject({ from: '2026-10-18', to: '2026-11-16' })
+  })
+
+  it('默认值：整组套用并跳过空项', () => {
+    const filter = { ...blankFilter('select'), column: 'status', values: [] }
+    filter.defaults = { ...filter.defaults, enabled: true, values: ['A'] }
+    const result = applyFilterDefaults([filter, null])
+    expect(result).toHaveLength(1)
+    expect(result[0].values).toEqual(['A'])
+    // 老配置里没有 defaults：保持原样，不报错
+    expect(withFilterDefaults({ ...blankFilter('select'), column: 'x' }).values).toEqual([])
   })
 
   it('名字和摘要', () => {

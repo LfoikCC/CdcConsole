@@ -67,11 +67,14 @@
 .bi-filter-item {
   display: inline-flex; align-items: center; gap: 4px;
   width: 268px; height: 28px; box-sizing: border-box; max-width: 100%;
-  padding: 0 3px 0 7px; border-radius: 6px; background: var(--muted);
+  padding: 0 3px 0 7px; border: 1px solid transparent; border-radius: 6px; background: var(--muted);
+  transition: border-color .12s ease, background .12s ease;
 }
+/* 悬停才描边：一排筛选器时边框会显得吵，但鼠标移上去要知道这一整块可以点 */
+.bi-filter-item:hover { border-color: var(--border); background: var(--card); }
 .bi-filter-name {
   flex: 0 0 auto; max-width: 76px; padding: 0 2px; border: 0; border-radius: 3px;
-  background: transparent; color: var(--fg); font-size: 11.5px; font-weight: 600;
+  background: transparent; color: var(--muted-fg); font-size: 11.5px; font-weight: 600;
   cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .bi-filter-name:hover { color: var(--brand); }
@@ -190,12 +193,12 @@
 
 /* --------------------------------------------- 新建筛选器向导 */
 .bi-filter-types {
-  display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px;
-  padding: 18px 4px 8px;
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
+  padding: 24px 4px 12px;
 }
 .bi-filter-type {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-  height: 84px; border: 1px solid var(--border); border-radius: 6px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  height: 96px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--card); color: var(--fg); font-size: 12.5px; cursor: pointer;
   transition: border-color .12s ease, color .12s ease, background .12s ease;
 }
@@ -225,6 +228,44 @@
 .bi-combo-row { display: flex; align-items: center; gap: 6px; }
 .bi-combo-row .select-control { flex: 1; min-width: 0; }
 .bi-combo-row .input-control { flex: 1; min-width: 0; }
+
+/* 属性配置：顶部「数据集 / 联动字段」一行，下面左表单右字段内容 */
+.bi-fw2 { display: flex; flex-direction: column; gap: 16px; padding: 16px 4px 4px; }
+/* 顶部两个下拉与下面两栏用同一套等宽列：右侧面板才会和「联动字段」上下对齐 */
+.bi-fw2-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.bi-fw2-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
+.bi-fw2-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.bi-fw2-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bi-fw2-field > span { font-size: 12px; color: var(--muted-fg); }
+.bi-fw2-field > .select-control, .bi-fw2-field > .input-control { width: 100%; }
+.bi-fw2-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bi-fw2-inline > .input-control { flex: 1 1 0; min-width: 0; }
+/* 高度跟左栏拉齐：两栏底边在同一条线上，右边不会多出一截也不会短一截 */
+.bi-fw2-side {
+  display: flex; flex-direction: column; min-height: 260px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+}
+.bi-fw-hint { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--muted-fg); }
+.bi-fw-side {
+  display: flex; flex-direction: column; min-height: 0;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+}
+.bi-fw-side-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600;
+}
+.bi-fw-side-head small { font-weight: 400; font-size: 11px; color: var(--muted-fg); }
+.bi-fw-side-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; }
+.bi-fw-values { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.bi-fw-values li {
+  padding: 5px 6px; border-radius: 4px; font-size: 12px; color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bi-fw-values li:nth-child(odd) { background: var(--muted); }
+@media (max-width: 860px) {
+  .bi-fw { grid-template-columns: minmax(0, 1fr); }
+  .bi-fw-side-body { max-height: 220px; }
+}
 
 /* 联动：选卡片 */
 .bi-filter-cards { display: flex; flex-wrap: wrap; gap: 6px 14px; flex: 1; padding-top: 4px; }
@@ -259,11 +300,13 @@
 .bi-card-head {
   display: flex; align-items: center; gap: 7px; height: 40px; padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle); font-size: 13px; font-weight: 600;
-  color: var(--fg); cursor: grab; user-select: none; flex-shrink: 0;
+  color: var(--fg); cursor: default; user-select: none; flex-shrink: 0;
 }
 .bi-card-icon { color: var(--muted-fg); flex-shrink: 0; }
 .bi-card:hover .bi-card-icon { color: var(--primary); }
-.bi-card-head:active { cursor: grabbing; }
+/* 抓手光标只在编辑页出现：发布页的标题栏点了也拖不动 */
+.bi-card.is-editable .bi-card-head { cursor: grab; }
+.bi-card.is-editable .bi-card-head:active { cursor: grabbing; }
 /* 可编辑时标题栏左侧露一排小点，提示这里能拖 */
 .bi-card.is-editable .bi-card-head::before {
   content: ''; flex-shrink: 0; width: 8px; height: 12px; opacity: 0;
@@ -357,6 +400,10 @@
   background: transparent; transition: background .12s;
 }
 .bi-col-resize:hover::after { background: var(--primary); }
+/* 末列也有手柄（拖宽只让表格整体变宽）。手柄向内收，否则向右溢出 3px，
+   会在本来不滚动的表格上凭空多出一条横向滚动条。 */
+.bi-table th:last-child .bi-col-resize { right: 0; }
+.bi-table th:last-child .bi-col-resize::after { left: 6px; }
 .bi-table-box.is-resizing { cursor: col-resize; user-select: none; }
 .bi-table-box.is-resizing .bi-col-resize::after { background: var(--primary); }
 /* 自动换行：只让文本折行，**不改列宽**。
@@ -870,8 +917,19 @@
   border: 1px solid var(--border); border-radius: var(--radius-card);
   padding: 10px; margin-bottom: 4px; background: var(--card);
 }
-.bi-ce-ds-head { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 6px; }
+.bi-ce-ds-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; min-height: 28px; }
 .bi-ce-ds-name { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; word-break: break-all; }
+/* 表名可点开数据集概览：与右侧 28px 的切换按钮居中对齐 */
+button.bi-ce-ds-name {
+  display: inline-flex; align-items: center; min-height: 28px; line-height: 1.3;
+  border: 0; padding: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer;
+}
+button.bi-ce-ds-name:hover { color: var(--primary); }
+.bi-ce-ds-brand { flex: 0 0 16px; }
+/* DatabaseBrand 的根是 span，尺寸要落在内部的 .brand-icon 上 */
+.bi-ce-ds-brand .brand-icon, .bi-ce-ds-brand .brand-icon img, .bi-ce-ds-brand .brand-icon-kafka {
+  width: 16px; height: 16px; flex-basis: 16px;
+}
 .bi-ce-ds-head .icon-btn { flex-shrink: 0; color: var(--muted-fg); }
 .bi-ce-ds-meta { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 11px; min-width: 0; }
 .bi-ce-ds-meta .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1079,4 +1137,66 @@
   flex: 1; min-width: 0; height: 100%; padding: 10px 12px; border: 0; outline: 0; resize: none;
   background: var(--card); color: var(--fg); font: 12.5px/1.7 var(--mono); tab-size: 2;
 }
+/* 公式语法错误：留在弹窗里改，不要等拖到卡片才报 */
+.cf-error {
+  flex: 0 0 auto; padding: 7px 12px; border-top: 1px solid var(--border);
+  color: var(--danger, #e5484d); background: color-mix(in srgb, var(--danger, #e5484d) 8%, transparent);
+  font-size: 11.5px; line-height: 1.5;
+}
 .cf-remove { margin-right: auto; }
+
+/* 数据集概览（点表名弹出）：浅灰蓝表头 + 紧凑行，和数据表预览保持同一观感 */
+/* 切换数据集：列表带来源 logo / 类型徽标，点名字只看概览 */
+.bi-switch-search { display: flex; align-items: center; gap: 6px; padding: 0 8px; margin-bottom: 8px; color: var(--muted-fg); }
+.bi-switch-search input { flex: 1; min-width: 0; height: 28px; border: 0; outline: 0; background: transparent; color: var(--fg); font-size: 12px; }
+.bi-switch-list { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.bi-switch-row {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer; font-size: 12px;
+}
+.bi-switch-row:last-child { border-bottom: 0; }
+.bi-switch-row:hover { background: var(--muted); }
+.bi-switch-row.is-active { background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
+.bi-switch-logo { flex: 0 0 18px; }
+.bi-switch-logo .brand-icon, .bi-switch-logo .brand-icon img, .bi-switch-logo .brand-icon-kafka {
+  width: 18px; height: 18px; flex-basis: 18px;
+}
+.bi-switch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.bi-switch-preview {
+  flex: 0 0 24px; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--muted-fg); cursor: pointer;
+}
+.bi-switch-row:hover .bi-switch-preview, .bi-switch-preview:hover { color: var(--primary); background: var(--accent); }
+.bi-switch-none { padding: 16px; text-align: center; color: var(--muted-fg); font-size: 12px; }
+
+.dv-state { padding: 28px 12px; text-align: center; color: var(--muted-fg); font-size: 12px; }
+.dv-state.is-error { color: var(--danger, #e5484d); }
+.dv-head { display: flex; align-items: center; gap: 10px; }
+.dv-brand { flex: 0 0 30px; }
+.dv-brand .brand-icon, .dv-brand .brand-icon img, .dv-brand .brand-icon-kafka {
+  width: 30px; height: 30px; flex-basis: 30px;
+}
+.dv-title h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--fg); }
+.dv-engine { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: 11.5px; color: var(--muted-fg); }
+.dv-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 8px; font-size: 11.5px; color: var(--muted-fg); }
+.dv-desc { display: flex; gap: 10px; font-size: 11.5px; color: var(--muted-fg); }
+.dv-desc span { flex: 0 0 auto; }
+.dv-desc p { margin: 0; color: var(--fg); }
+.dv-note { margin: 16px 0 6px; font-size: 11.5px; color: var(--muted-fg); }
+.dv-table-wrap { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.dv-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; font-size: 12px; }
+.dv-table th, .dv-table td {
+  padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); border-right: 1px solid var(--border-subtle);
+  text-align: left; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis;
+}
+.dv-table th {
+  position: sticky; top: 0; z-index: 1; background: var(--muted); color: var(--fg);
+  font-size: 11.5px; font-weight: 600;
+}
+.dv-table th small { display: block; font-size: 10px; font-weight: 400; color: var(--muted-fg); }
+.dv-table th:last-child, .dv-table td:last-child { border-right: 0; }
+.dv-table tbody tr:last-child td { border-bottom: 0; }
+.dv-table .dv-index { width: 38px; color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+.dv-table .dv-empty td { padding: 18px; text-align: center; color: var(--muted-fg); }
+

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { config, flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { components } from '../ui'
 import BiDataTable from './BiDataTable.vue'
 
@@ -271,13 +272,25 @@ describe('BiDataTable 列宽与换行', () => {
     expect(cols).toHaveLength(3)
     expect(cols[0].attributes('style')).toContain('width: 220px')
     expect(cols[1].attributes('style')).toContain('width: 90px')
-    // 没设宽度的列不给 col 宽度，fixed 下由浏览器分配剩余空间
-    expect(cols[2].attributes('style')).toBeUndefined()
+    // 没配宽度的列补默认宽度：fixed 布局下它本来会被算成 0 px，新字段就像没加进来
+    expect(cols[2].attributes('style')).toContain('width: 140px')
+  })
+
+  it('手动调过列宽后新增的字段仍然有宽度', () => {
+    const wider = { columns: ['名称', '值', '备注', '新增字段'], rows: [['甲', 1, '备注', '新值']] }
+    const wrapper = mount(BiDataTable, {
+      props: { data: wider, options: { columnWidths: { 名称: 200, 值: 100, 备注: 120 } } }
+    })
+
+    const cols = wrapper.findAll('colgroup col')
+    expect(cols).toHaveLength(4)
+    expect(cols[3].attributes('style')).toContain('width: 140px')
   })
 
   it('没有自定义列宽时保持 auto 布局', () => {
     const wrapper = mount(BiDataTable, { props: { data, options: {} } })
     expect(wrapper.find('table.bi-table').classes()).not.toContain('has-fixed-cols')
+    expect(wrapper.findAll('colgroup col')).toHaveLength(3)
   })
 
   it('双击分隔线只清掉那一列，其余保留', async () => {
@@ -285,12 +298,95 @@ describe('BiDataTable 列宽与换行', () => {
       props: { data, options: { columnWidths: { 名称: 220, 值: 90 } } }
     })
 
-    // 最后一列不给手柄（右边没有可让的邻居）
+    // 每一列都有手柄：末列拖宽只是让表格整体变宽，不需要「右邻列」让位
     const handles = wrapper.findAll('.bi-col-resize')
-    expect(handles).toHaveLength(2)
+    expect(handles).toHaveLength(3)
 
     await handles[0].trigger('dblclick')
     expect(wrapper.emitted('column-widths')[0]).toEqual([{ 值: 90 }])
+  })
+
+  it('拖动列宽只改这一列，后面的列宽度不动，表宽跟着变', async () => {
+    const wrapper = mount(BiDataTable, {
+      props: { data, options: { columnWidths: { 名称: 200, 值: 100, 备注: 120 } } }
+    })
+
+    const handle = wrapper.findAll('.bi-col-resize')[0]
+    handle.element.dispatchEvent(new MouseEvent('pointerdown', { clientX: 500, bubbles: true }))
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 560 }))
+    await nextTick()
+
+    const cols = wrapper.findAll('colgroup col')
+    // 被拖的那列 200 → 260，其余两列一个像素都不动
+    expect(cols[0].attributes('style')).toContain('width: 260px')
+    expect(cols[1].attributes('style')).toContain('width: 100px')
+    expect(cols[2].attributes('style')).toContain('width: 120px')
+
+    window.dispatchEvent(new MouseEvent('pointerup'))
+    expect(wrapper.emitted('column-widths')[0]).toEqual([{ 名称: 260, 值: 100, 备注: 120 }])
+  })
+
+  it('拖窄后装不满容器时，缺口摊给右边的列，右侧不留白', async () => {
+    const measured = [200, 100, 200]
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      const empty = { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() {} }
+      if (this.tagName !== 'TH') return empty
+      const width = measured[[...this.parentElement.children].indexOf(this)] || 0
+      return { ...empty, width, right: width }
+    })
+
+    const wrapper = mount(BiDataTable, {
+      props: { data, options: { columnWidths: { 名称: 200, 值: 100, 备注: 200 } } }
+    })
+    // jsdom 没有布局：给容器指定宽度，才谈得上「总宽小于容器」
+    Object.defineProperty(wrapper.find('.bi-table-wrap').element, 'clientWidth', { value: 500, configurable: true })
+
+    const handle = wrapper.findAll('.bi-col-resize')[0]
+    handle.element.dispatchEvent(new MouseEvent('pointerdown', { clientX: 500, bubbles: true }))
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 420 }))
+    await nextTick()
+
+    const cols = wrapper.findAll('colgroup col')
+    expect(cols[0].attributes('style')).toContain('width: 120px')
+    const values = cols.map(col => Number((col.attributes('style') || '').replace(/[^\d]/g, '')))
+    // 拖窄 80 全部由右边的两列按比例接走，总宽仍然是容器的 500
+    expect(values.reduce((sum, value) => sum + value, 0)).toBe(500)
+    expect(values[1]).toBeGreaterThan(100)
+    expect(values[2]).toBeGreaterThan(200)
+
+    window.dispatchEvent(new MouseEvent('pointerup'))
+    rect.mockRestore()
+  })
+
+  it('打开自动换行时冻住当前列宽，只折行不改列宽', async () => {
+    // jsdom 没有排版：按顺序给表头编一组宽度，代表「还没折行时的实际列宽」
+    const measured = [180, 120, 90]
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      const width = this.tagName === 'TH'
+        ? measured[[...this.parentElement.children].indexOf(this)] || 0
+        : 0
+      return { width, height: 0, top: 0, left: 0, right: width, bottom: 0, x: 0, y: 0, toJSON() {} }
+    })
+
+    const wrapper = mount(BiDataTable, { props: { data, options: {} } })
+    await flushPromises()
+    expect(wrapper.find('table.bi-table').classes()).not.toContain('has-fixed-cols')
+
+    await wrapper.setProps({ options: { wrap: true } })
+    await flushPromises()
+
+    // 换行后列宽 = 折行前量到的宽度，不会有任何一列被重新分配
+    expect(wrapper.find('table.bi-table').classes()).toContain('has-fixed-cols')
+    const cols = wrapper.findAll('colgroup col')
+    expect(cols[0].attributes('style')).toContain('width: 180px')
+    expect(cols[1].attributes('style')).toContain('width: 120px')
+    expect(cols[2].attributes('style')).toContain('width: 90px')
+
+    // 关掉换行：撤销冻结，回到 auto 布局
+    await wrapper.setProps({ options: {} })
+    await flushPromises()
+    expect(wrapper.find('table.bi-table').classes()).not.toContain('has-fixed-cols')
+    rect.mockRestore()
   })
 
   it('自动换行时关掉虚拟滚动，行全部渲染', () => {

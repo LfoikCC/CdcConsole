@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowRightLeft, ChartColumnBig, Check, DatabaseZap, LayoutGrid, Settings, Workflow } from 'lucide-vue-next'
+import { ArrowRightLeft, Bot, ChartColumnBig, Check, DatabaseZap, LayoutGrid, Settings, Workflow } from 'lucide-vue-next'
 import { can, identity, roleNames } from '../auth'
 
 const route = useRoute()
@@ -14,6 +14,7 @@ const initial = computed(() => (user.value?.name || user.value?.username || '?')
 const currentApp = computed(() => (route.path.startsWith('/dev') ? 'dev'
   : route.path.startsWith('/prep') ? 'prep'
   : route.path.startsWith('/bi') ? 'bi'
+  : route.path.startsWith('/agent') ? 'agent'
   : route.path === '/settings' ? 'settings' : 'sync'))
 
 // 顺序按使用频率排：先看数（分析）、再做数（开发）、再看管道（同步）、最后管连接；
@@ -22,6 +23,7 @@ const apps = [
   { id: 'bi', label: '数据分析', icon: ChartColumnBig, to: '/bi/dashboards' },
   { id: 'dev', label: '数据开发', icon: Workflow, to: '/dev/flows' },
   { id: 'sync', label: '实时同步', icon: ArrowRightLeft, to: '/tasks' },
+  { id: 'agent', label: '智能体', icon: Bot, to: '/agent/chat' },
   { id: 'prep', label: '数据准备', icon: DatabaseZap, to: '/prep/datasets' },
   { id: 'settings', label: '系统设置', icon: Settings, to: '/settings', admin: true }
 ]

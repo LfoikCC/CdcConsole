@@ -207,32 +207,28 @@ describe('新建筛选器向导', () => {
     expect(types.map(item => item.text())).toEqual(['选择', '条件', '范围', '日期', '组合条件'])
 
     await types.find(item => item.text() === '范围').trigger('click')
-    expect(wrapper.find('.bi-filter-form').text()).toContain('比较方式')
+    expect(wrapper.find('.bi-fw2').text()).toContain('比较方式')
   })
 
   it('选完数据集和字段后能走到联动并提交', async () => {
     const wrapper = mountWizard()
     await wrapper.findAll('.bi-filter-type').find(item => item.text() === '条件').trigger('click')
 
-    // 数据集 → 触发字段加载
-    const selects = wrapper.findAll('.bi-filter-form .select-trigger')
-    await selects[0].trigger('click')
-    const datasetOptions = wrapper.findAll('.select-popover [role="option"]')
-    await datasetOptions.find(item => item.text() === 'Orders').trigger('click')
+    // 0=数据集 1=联动字段 2=匹配方式 3=默认值
+    await wrapper.findAll('.bi-fw2 .select-trigger')[0].trigger('click')
+    await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === 'Orders').trigger('click')
     await flushPromises()
 
-    const fieldSelect = wrapper.findAll('.bi-filter-form .select-trigger')[1]
-    await fieldSelect.trigger('click')
+    await wrapper.findAll('.bi-fw2 .select-trigger')[1].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]')
       .find(item => item.text().includes('customer_name')).trigger('click')
 
-    // 关键词 + 名称
-    await wrapper.findAll('.bi-filter-form input')[0].setValue('张')
+    await wrapper.find('input[placeholder="留空则不过滤"]').setValue('张')
 
     await wrapper.findAll('button').find(item => item.text() === '下一步').trigger('click')
 
     expect(wrapper.text()).toContain('作用范围')
-    await wrapper.findAll('button').find(item => item.text() === '完成').trigger('click')
+    await wrapper.findAll('button').find(item => item.text() === '保存').trigger('click')
 
     const submitted = wrapper.emitted('submit').at(-1)[0]
     expect(submitted.type).toBe('condition')
@@ -247,12 +243,11 @@ describe('新建筛选器向导', () => {
     const wrapper = mountWizard()
     await wrapper.findAll('.bi-filter-type').find(item => item.text() === '选择').trigger('click')
 
-    const selects = wrapper.findAll('.bi-filter-form .select-trigger')
-    await selects[0].trigger('click')
+    await wrapper.findAll('.bi-fw2 .select-trigger')[0].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === 'Orders').trigger('click')
     await flushPromises()
 
-    await wrapper.findAll('.bi-filter-form .select-trigger')[1].trigger('click')
+    await wrapper.findAll('.bi-fw2 .select-trigger')[1].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]')
       .find(item => item.text().includes('customer_name')).trigger('click')
 
@@ -270,6 +265,30 @@ describe('新建筛选器向导', () => {
     await flushPromises()
 
     expect(wrapper.find('.bi-filter-types').exists()).toBe(false)
-    expect(wrapper.find('.bi-filter-form').text()).toContain('比较方式')
+    expect(wrapper.find('.bi-fw2').text()).toContain('比较方式')
+  })
+
+  it('默认值选固定值后随筛选器一起提交', async () => {
+    const filter = { ...blankFilter('condition'), datasetId: 7, column: 'customer_name', name: '客户' }
+    const wrapper = mountWizard({ filter })
+    await flushPromises()
+
+    // 默认值默认是「未设置」
+    expect(wrapper.find('.bi-fw2').text()).toContain('默认值')
+    const selects = wrapper.findAll('.bi-fw2 .select-trigger')
+    await selects[selects.length - 1].trigger('click')
+    await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === '固定值').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('input[placeholder="留空表示默认不过滤"]').setValue('张')
+
+    await wrapper.findAll('button').find(item => item.text() === '下一步').trigger('click')
+    await wrapper.findAll('button').find(item => item.text() === '保存').trigger('click')
+
+    const submitted = wrapper.emitted('submit').at(-1)[0]
+    expect(submitted.defaults.enabled).toBe(true)
+    expect(submitted.defaults.keyword).toBe('张')
+    // 默认值同时写进当前值，筛选栏首屏和编辑器预览才看得到
+    expect(submitted.keyword).toBe('张')
   })
 })

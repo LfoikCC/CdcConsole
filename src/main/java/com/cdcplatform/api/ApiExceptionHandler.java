@@ -25,7 +25,8 @@ public class ApiExceptionHandler {
         // already been committed. Do not try to serialize a JSON error into the
         // text/event-stream response; that creates a second converter failure.
         if (response.isCommitted() || "text/event-stream".equalsIgnoreCase(response.getContentType())
-                || "/api/runtime/events".equals(request.getRequestURI()))
+                || "/api/runtime/events".equals(request.getRequestURI())
+                || request.getRequestURI().startsWith("/api/agent/messages/") )
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         return error(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage());
     }

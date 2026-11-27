@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Calendar, FunctionSquare, Hash, Search, Type } from 'lucide-vue-next'
 import { CdcMessage } from '../ui/feedback'
 import { COMPUTED_FIELD_TYPES, COMPUTED_FUNCTION_GROUPS, COMPUTED_FUNCTIONS } from './computedFunctions'
+import { validateComputedExpression } from './computedValidation'
 
 /**
  * 计算字段编辑器。
@@ -35,6 +36,10 @@ const emit = defineEmits(['update:modelValue', 'submit', 'remove'])
 const name = ref('')
 const type = ref('')
 const expr = ref('')
+/** 公式语法错误留在弹窗里，别让用户带着坏公式去卡片上才发现 */
+const formError = ref('')
+/** 错误属于哪一版表达式：粘贴后立刻点确定时，watch 会在提交后才跑，不能把刚设的错误清掉 */
+const errorExpr = ref('')
 const group = ref('全部')
 const functionKeyword = ref('')
 const fieldKeyword = ref('')
@@ -59,11 +64,18 @@ const visibleFields = computed(() => props.fields.filter(item => {
 
 const lineCount = computed(() => (expr.value || '').split('\n').length)
 
+// 边改边清错误：只有表达式真的变了才清，避免同一帧里「输入 + 点确定」把新错误冲掉
+watch(expr, value => {
+  if (formError.value && errorExpr.value !== value) formError.value = ''
+})
+
 watch(() => props.modelValue, open => {
   if (!open) return
   name.value = props.editing?.name || ''
   type.value = props.editing?.type || ''
   expr.value = props.editing?.expr || ''
+  formError.value = ''
+  errorExpr.value = ''
   group.value = '全部'
   functionKeyword.value = ''
   fieldKeyword.value = ''
@@ -174,6 +186,16 @@ function submit() {
     CdcMessage.warning(`表达式里引用了不存在的字段：${[...new Set(missing)].join('、')}`)
     return
   }
+  // 语法错误在弹窗里就拦住：过去要等字段拖进卡片、预览取数才报错
+  const syntaxError = validateComputedExpression(expression, props.functions)
+  if (syntaxError) {
+    errorExpr.value = expression
+    formError.value = syntaxError
+    CdcMessage.warning(syntaxError)
+    return
+  }
+  formError.value = ''
+  errorExpr.value = ''
   emit('submit', {
     index: props.editing?.index ?? null,
     name: fieldName,
@@ -282,6 +304,7 @@ function remove() {
             <textarea ref="editor" v-model="expr" class="cf-code" spellcheck="false"
                       placeholder="字段用 {字段名} 引用，请使用英文标点符号" @scroll="syncScroll"/>
           </div>
+          <div v-if="formError" class="cf-error" role="alert">{{ formError }}</div>
         </section>
       </div>
     </div>
