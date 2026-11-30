@@ -59,6 +59,8 @@ public class BackendSecurityConfiguration {
    &&!p.matches("/api/flows/\\d+/runs/\\d+/cancel")
    &&!p.matches("/api/flows/\\d+/nodes/[^/]+/preview")
    &&!p.matches("/api/flows/validate")
+   // 智能体对话与附件对所有登录用户开放（上传走 multipart，CSRF 由过滤器校验）
+   &&!p.matches("/api/agent/attachments(/.*)?")
    // 物理删除（/api/subscriptions/{id}?purge=true、/api/capture-groups/{id}、
    // /api/tasks/{id}/subscriptions/{sid}）不在放行名单里，因此仍然只给 ADMIN。
    ;

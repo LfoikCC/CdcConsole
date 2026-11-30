@@ -7,6 +7,7 @@ import { api } from '../../api'
 import { CdcMessage } from '../../components/ui/feedback'
 import MessageItem from '../../components/agent/MessageItem.vue'
 import Composer from '../../components/agent/Composer.vue'
+import SearchResultDrawer from '../../components/agent/SearchResultDrawer.vue'
 import { streamMessage } from '../../agent/stream'
 
 const route = useRoute()
@@ -20,12 +21,16 @@ const error = ref('')
 
 const currentId = computed(() => route.query.c ? Number(route.query.c) : null)
 const configured = ref(false)
+const searchConfigured = ref(false)
 const modelName = ref('')
+const searchPayload = ref(null)
+const searchDrawerOpen = ref(false)
 const scrollEl = ref(null)
 const stick = ref(true)
 const showJump = ref(false)
 
 let controller = null
+let activeConversationId = null
 let pendingText = ''
 let pendingReason = ''
 let flushTimer = null
@@ -35,6 +40,7 @@ async function loadStatus() {
   try {
     const body = await api('/agent/status')
     configured.value = !!body.configured
+    searchConfigured.value = !!body.searchConfigured
     modelName.value = body.model || ''
   } catch (e) { error.value = e.message }
 }
@@ -65,6 +71,11 @@ async function newChat() {
     window.dispatchEvent(new Event('cdc-agent-chat-change'))
     router.replace({ path: '/agent/chat', query: { c: String(created.id) } })
   } catch (e) { CdcMessage.error(e.message) }
+}
+
+function openSearch(payload) {
+  searchPayload.value = payload
+  searchDrawerOpen.value = true
 }
 
 function flushDelta() {
@@ -119,11 +130,11 @@ async function runStream(assistantId, target) {
         busy.value = false
         target.status = payload?.stopped ? 'STOPPED' : 'DONE'
         if (target.startedAt) target.elapsedMs = Date.now() - target.startedAt
-        const id = currentId.value
+        const id = activeConversationId ?? currentId.value
         // 首条消息会给会话起名，通知侧栏刷新
         window.dispatchEvent(new Event('cdc-agent-chat-change'))
-        // 用落库结果校准最终内容（token 统计、失败信息等）
-        if (id === currentId.value) await loadMessages(id)
+        // 用落库结果校准最终内容（token 统计、搜索结果等）
+        if (id != null) await loadMessages(id)
       }
     })
   } catch (e) {
@@ -139,14 +150,31 @@ async function runStream(assistantId, target) {
   }
 }
 
-async function send(content) {
-  if (busy.value || !currentId.value) return
+async function send(content, search = false, attachments = []) {
+  if (busy.value) return
   try {
-    const sent = await api(`/agent/conversations/${currentId.value}/messages`, {
-      method: 'POST', body: JSON.stringify({ content })
+    let conversationId = currentId.value
+    // 没有选中会话时直接发：先建一条，再把消息发进去，不用先点「新建对话」
+    if (conversationId == null) {
+      const created = await api('/agent/conversations', {
+        method: 'POST', body: JSON.stringify({ title: '新对话' })
+      })
+      conversationId = created.id
+      activeConversationId = conversationId
+      window.dispatchEvent(new Event('cdc-agent-chat-change'))
+      router.replace({ path: '/agent/chat', query: { c: String(conversationId) } })
+    }
+    activeConversationId = conversationId
+    const sent = await api(`/agent/conversations/${conversationId}/messages`, {
+      method: 'POST', body: JSON.stringify({ content, search, attachments })
     })
+    if (sent.searchUnavailable) {
+      CdcMessage.info('本次未搜到网页，已按模型知识回答')
+    }
     messages.value.push({
-      id: sent.userMessageId, role: 'user', content, status: 'DONE', createdAt: new Date().toISOString()
+      id: sent.userMessageId, role: 'user', content, status: 'DONE',
+      attachmentsJson: attachments.length ? JSON.stringify(attachments) : null,
+      createdAt: new Date().toISOString()
     })
     const assistant = {
       id: sent.assistantId, role: 'assistant', content: '', status: 'STREAMING',
@@ -195,7 +223,8 @@ function jumpToBottom() {
 
 watch(() => route.query.c, value => {
   if (busy.value) stop()
-  loadMessages(value ? Number(value) : null)
+  activeConversationId = value ? Number(value) : null
+  loadMessages(activeConversationId)
 })
 
 onMounted(async () => {
@@ -237,20 +266,24 @@ onBeforeUnmount(() => {
     <div class="agent-body">
       <section class="agent-main">
         <div ref="scrollEl" class="agent-messages" @scroll="onScroll">
+         <div class="agent-messages-inner">
           <div v-if="messageLoading" class="agent-empty">加载对话…</div>
           <div v-else-if="!messages.length" class="agent-empty">
             <Bot :size="30"/>
             <h2>开始一段对话</h2>
             <p>提问、粘贴报错、让它写代码——代码块可以直接复制、下载或运行预览。</p>
           </div>
-          <MessageItem v-for="item in messages" :key="item.id" :message="item" @retry="retry"/>
+          <MessageItem v-for="item in messages" :key="item.id" :message="item" @retry="retry" @search="openSearch"/>
+         </div>
         </div>
         <button v-if="showJump" type="button" class="agent-jump" @click="jumpToBottom">
           <ArrowDown :size="14"/>新内容
         </button>
-        <Composer :busy="busy" :disabled="!configured" :model="modelName" @send="send" @stop="stop"/>
+        <Composer :busy="busy" :disabled="!configured" :model="modelName"
+                  :search-configured="searchConfigured" @send="send" @stop="stop"/>
       </section>
     </div>
 
+    <SearchResultDrawer v-model="searchDrawerOpen" :payload="searchPayload"/>
   </div>
 </template>

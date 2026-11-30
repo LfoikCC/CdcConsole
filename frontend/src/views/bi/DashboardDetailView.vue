@@ -9,6 +9,7 @@ import BiGrid from '../../components/bi/BiGrid.vue'
 import DashboardFilterBar from '../../components/bi/DashboardFilterBar.vue'
 import { compact } from '../../components/bi/biLayout'
 import { applyFilterDefaults, normalizeFilter } from '../../components/bi/biFilters'
+import { setDashboardContext, clearDashboardContext } from '../../agent/pageContext'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,7 +39,10 @@ const empty = computed(() => !loading.value && !cards.value.length)
 let seed = 0
 
 onMounted(load)
-onBeforeUnmount(() => clearTimeout(filterTimer))
+onBeforeUnmount(() => {
+  clearTimeout(filterTimer)
+  clearDashboardContext()
+})
 
 async function load() {
   loading.value = true
@@ -56,6 +60,12 @@ async function load() {
     cards.value = (detail.cards || []).map(card => ({ ...card, _k: `k${++seed}` }))
     // 和编辑页同一套规则：上方空着就往上补，两侧不动
     compact(cards.value)
+    // 让全局智能体浮窗知道当前看板，AI 可按需取数
+    setDashboardContext({
+      dashboardId: detail.id ?? route.params.id,
+      mode: 'view', title: detail.name,
+      cards: detail.cards || []
+    })
     ready = true
   } catch (e) {
     dashboard.value = null

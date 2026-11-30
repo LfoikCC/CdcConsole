@@ -5,16 +5,23 @@ import com.cdcplatform.model.PageResult;
 import com.cdcplatform.model.agent.AgentModels.Config;
 import com.cdcplatform.model.agent.AgentModels.Conversation;
 import com.cdcplatform.repository.AgentRepository;
+import com.cdcplatform.service.agent.AgentAttachmentService;
 import com.cdcplatform.service.agent.AgentChatService;
 import com.cdcplatform.service.agent.AgentPromptBuilder;
 import com.cdcplatform.service.agent.AgentStreamRegistry;
+import com.cdcplatform.service.agent.AgentToolRegistry;
 import com.cdcplatform.service.agent.OpenAiCompatibleClient;
+import org.springframework.core.io.PathResource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,22 +36,29 @@ public class AgentController {
     private final AgentPromptBuilder prompts;
     private final OpenAiCompatibleClient client;
     private final AgentProperties defaults;
+    private final AgentAttachmentService attachments;
 
     public AgentController(AgentRepository repo, AgentChatService chats, AgentStreamRegistry streams,
-                           AgentPromptBuilder prompts, OpenAiCompatibleClient client, AgentProperties defaults) {
+                           AgentPromptBuilder prompts, OpenAiCompatibleClient client, AgentProperties defaults,
+                           AgentAttachmentService attachments) {
         this.repo = repo;
         this.chats = chats;
         this.streams = streams;
         this.prompts = prompts;
         this.client = client;
         this.defaults = defaults;
+        this.attachments = attachments;
     }
 
     @GetMapping("/status")
     Map<String, Object> status() {
         Config config = repo.config();
         boolean configured = config.enabled() && notBlank(config.baseUrl()) && notBlank(config.model());
-        return Map.of("configured", configured, "model", config.model() == null ? "" : config.model());
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("configured", configured);
+        result.put("model", config.model() == null ? "" : config.model());
+        result.put("searchConfigured", true);
+        return result;
     }
 
     @GetMapping("/config")
@@ -176,11 +190,54 @@ public class AgentController {
 
     @PostMapping("/conversations/{id}/messages")
     ResponseEntity<AgentChatService.SentMessage> send(@PathVariable long id,
-                                                       @RequestBody Map<String, String> body,
+                                                       @RequestBody Map<String, Object> body,
                                                        Authentication authentication) {
-        String content = body.get("content");
+        String content = body.get("content") == null ? null : String.valueOf(body.get("content"));
+        boolean search = body.get("search") != null && Boolean.parseBoolean(String.valueOf(body.get("search")));
+        List<Long> attachmentIds = new ArrayList<>();
+        Object raw = body.get("attachments");
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                if (item == null) continue;
+                try { attachmentIds.add(Long.valueOf(String.valueOf(item))); }
+                catch (NumberFormatException ignored) { }
+            }
+        }
+        AgentToolRegistry.AgentContext ctx = null;
+        if (body.get("context") instanceof Map<?, ?> map) {
+            Long dashboardId = null;
+            try {
+                Object value = map.get("dashboardId");
+                if (value != null) dashboardId = Long.valueOf(String.valueOf(value));
+            } catch (NumberFormatException ignored) { }
+            ctx = new AgentToolRegistry.AgentContext(userId(authentication), dashboardId,
+                    map.get("mode") == null ? null : String.valueOf(map.get("mode")));
+        }
         return ResponseEntity.status(HttpStatus.ACCEPTED)
-                .body(chats.send(userId(authentication), id, content));
+                .body(chats.send(userId(authentication), id, content, search, attachmentIds, ctx));
+    }
+
+    @PostMapping("/attachments")
+    ResponseEntity<com.cdcplatform.model.agent.AgentModels.Attachment> upload(
+            @RequestParam("file") MultipartFile file, Authentication authentication) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(attachments.upload(userId(authentication), file));
+    }
+
+    @GetMapping("/attachments/{id}/download")
+    ResponseEntity<org.springframework.core.io.Resource> download(@PathVariable long id,
+                                                                  Authentication authentication) {
+        var stored = attachments.require(id, userId(authentication));
+        String type = stored.meta().contentType();
+        MediaType media = MediaType.APPLICATION_OCTET_STREAM;
+        try { if (type != null && !type.isBlank()) media = MediaType.parseMediaType(type); }
+        catch (Exception ignored) { }
+        String name = stored.meta().name().replace("\"", "").replace("\r", "").replace("\n", "");
+        return ResponseEntity.ok()
+                .contentType(media)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''"
+                        + java.net.URLEncoder.encode(name, java.nio.charset.StandardCharsets.UTF_8))
+                .body(new PathResource(stored.path()));
     }
 
     @GetMapping(value = "/messages/{id}/stream", produces = "text/event-stream")

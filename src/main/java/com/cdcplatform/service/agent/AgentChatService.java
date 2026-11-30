@@ -4,9 +4,11 @@ import com.cdcplatform.model.agent.AgentModels.Config;
 import com.cdcplatform.model.agent.AgentModels.Conversation;
 import com.cdcplatform.model.agent.AgentModels.Message;
 import com.cdcplatform.repository.AgentRepository;
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,17 +28,27 @@ public class AgentChatService {
     private final AgentPromptBuilder prompts;
     private final OpenAiCompatibleClient client;
     private final AgentStreamRegistry registry;
+    private final AgentSearchService search;
+    private final AgentAttachmentService attachments;
+    private final AgentToolRegistry tools;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
     /** 共享的虚拟线程池：每条消息 new 一个 executor 会泄漏线程factory。 */
     private static final java.util.concurrent.ExecutorService GENERATORS =
             Executors.newVirtualThreadPerTaskExecutor();
 
     public AgentChatService(AgentRepository repo, AgentPromptBuilder prompts,
-                            OpenAiCompatibleClient client, AgentStreamRegistry registry) {
+                            OpenAiCompatibleClient client, AgentStreamRegistry registry,
+                            AgentSearchService search, AgentAttachmentService attachments,
+                            AgentToolRegistry tools, com.fasterxml.jackson.databind.ObjectMapper json) {
         this.repo = repo;
         this.prompts = prompts;
         this.client = client;
         this.registry = registry;
+        this.search = search;
+        this.attachments = attachments;
+        this.tools = tools;
+        this.json = json;
     }
 
     @PostConstruct
@@ -44,11 +56,21 @@ public class AgentChatService {
         repo.markStaleStreamingFailed();
     }
 
-    public record SentMessage(long conversationId, long userMessageId, long assistantId) {}
+    public record SentMessage(long conversationId, long userMessageId, long assistantId,
+                              boolean searchUnavailable) {}
 
-    public SentMessage send(long ownerId, long conversationId, String content) {
+    public SentMessage send(long ownerId, long conversationId, String content, boolean useSearch,
+                            List<Long> attachmentIds) {
+        return send(ownerId, conversationId, content, useSearch, attachmentIds, null);
+    }
+
+    public SentMessage send(long ownerId, long conversationId, String content, boolean useSearch,
+                            List<Long> attachmentIds, AgentToolRegistry.AgentContext ctx) {
         Conversation conversation = requireConversation(conversationId, ownerId);
-        if (content == null || content.isBlank()) throw new IllegalArgumentException("消息内容不能为空");
+        if ((content == null || content.isBlank()) && (attachmentIds == null || attachmentIds.isEmpty())) {
+            throw new IllegalArgumentException("消息内容不能为空");
+        }
+        String text = content == null ? "" : content;
         Config config = repo.config();
         if (!config.enabled() || config.baseUrl() == null || config.baseUrl().isBlank()
                 || config.model() == null || config.model().isBlank()) {
@@ -56,10 +78,19 @@ public class AgentChatService {
         }
         if (repo.hasStreaming(conversationId)) throw new IllegalStateException("当前会话还有一条回复正在生成");
 
+        // 搜索失败返回空列表：不落库、不进提示词，模型照常回答
+        List<com.cdcplatform.model.agent.AgentModels.SearchResult> found =
+                useSearch ? search.search(text.isBlank() ? (attachmentIds == null ? "" : "附件") : text) : null;
+        List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources =
+                (found == null || found.isEmpty()) ? null : found;
+
+        // 附件拼成多模态 content；图片走 data URL，文本类抽内容
+        List<Map<String, Object>> parts = attachments.contentParts(text, attachmentIds, ownerId);
+
         List<Message> history = repo.messages(conversationId);
         String title = conversation.title();
         if ("新对话".equals(title)) {
-            String fresh = Arrays.stream(content.strip().split("\\s+"))
+            String fresh = Arrays.stream(text.strip().split("\\s+"))
                     .filter(part -> !part.isBlank()).reduce((a, b) -> a + " " + b).orElse("");
             title = fresh.length() > 40 ? fresh.substring(0, 40) + "…" : fresh;
         }
@@ -67,11 +98,29 @@ public class AgentChatService {
 
         long userId = repo.nextId();
         long assistantId = repo.nextId();
-        repo.insertMessage(userId, conversationId, "user", content, "DONE", null);
+        String displayContent = text.isBlank() && attachmentIds != null && !attachmentIds.isEmpty()
+                ? "[附件消息]" : text;
+        repo.insertMessage(userId, conversationId, "user", displayContent, "DONE", null);
+        if (attachmentIds != null && !attachmentIds.isEmpty()) {
+            List<com.cdcplatform.model.agent.AgentModels.Attachment> metas = new ArrayList<>();
+            for (Long id : attachmentIds) {
+                if (id == null) continue;
+                repo.attachment(id, ownerId).ifPresent(metas::add);
+            }
+            try { repo.saveAttachments(userId, json.writeValueAsString(metas)); }
+            catch (Exception ignored) { /* 存不下来不影响对话本身 */ }
+        }
         repo.insertMessage(assistantId, conversationId, "assistant", "", "STREAMING", config.model());
+        if (sources != null) {
+            try {
+                repo.saveSearch(assistantId, json.writeValueAsString(
+                        new com.cdcplatform.model.agent.AgentModels.SearchPayload(text, sources)));
+            } catch (Exception ignored) { /* 存不下来不影响回答本身 */ }
+        }
         cancelled.remove(assistantId);
-        generate(assistantId, conversationId, history, content, config);
-        return new SentMessage(conversationId, userId, assistantId);
+        generate(assistantId, conversationId, history, text.isBlank() ? "请查看我发送的附件" : text,
+                config, sources, parts, ctx);
+        return new SentMessage(conversationId, userId, assistantId, useSearch && sources == null);
     }
 
     public long regenerate(long ownerId, long assistantId) {
@@ -86,10 +135,19 @@ public class AgentChatService {
                 .orElseThrow(() -> new IllegalArgumentException("找不到可重生成的用户消息"));
         if (repo.hasStreaming(old.conversationId())) throw new IllegalStateException("当前会话还有一条回复正在生成");
 
+        // 重生成沿用上一条的搜索结果，不重复计费
+        List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources = null;
+        if (old.searchJson() != null && !old.searchJson().isBlank()) {
+            try {
+                sources = json.readValue(old.searchJson(),
+                        com.cdcplatform.model.agent.AgentModels.SearchPayload.class).results();
+            } catch (Exception ignored) { }
+        }
         long newId = repo.nextId();
         repo.insertMessage(newId, old.conversationId(), "assistant", "", "STREAMING", config.model());
+        if (sources != null) repo.saveSearch(newId, old.searchJson());
         cancelled.remove(newId);
-        generate(newId, old.conversationId(), history, lastUser.content(), config);
+        generate(newId, old.conversationId(), history, lastUser.content(), config, sources, null, null);
         return newId;
     }
 
@@ -99,14 +157,20 @@ public class AgentChatService {
         cancelled.add(messageId);
     }
 
+    private static final int MAX_TOOL_ROUNDS = 3;
+
     private void generate(long assistantId, long conversationId, List<Message> history,
-                          String userContent, Config config) {
+                          String userContent, Config config,
+                          List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources,
+                          List<Map<String, Object>> contentParts,
+                          AgentToolRegistry.AgentContext ctx) {
         registry.begin(assistantId);
         GENERATORS.submit(() -> {
             StringBuilder buffer = new StringBuilder();
             StringBuilder reasoning = new StringBuilder();
             try {
-                var messages = prompts.build(history, userContent);
+                var messages = prompts.build(history, userContent, sources, contentParts);
+                var specs = tools.specs();
                 var result = client.stream(config, messages, text -> {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     buffer.append(text);
@@ -115,10 +179,72 @@ public class AgentChatService {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     reasoning.append(text);
                     registry.reason(assistantId, text);
-                });
-                repo.finishMessage(assistantId, result.content(), "DONE", null,
+                }, specs);
+
+                // function calling 闭环：模型要查数据 → 本地执行工具 → role:tool 回灌 → 再生成
+                Map<String, Integer> repeats = new java.util.HashMap<>();
+                for (int round = 0; round < MAX_TOOL_ROUNDS && !result.toolCalls().isEmpty(); round += 1) {
+                    if (cancelled.contains(assistantId)) throw new StopGeneration();
+                    Map<String, Object> assistantWithTools = new LinkedHashMap<>();
+                    assistantWithTools.put("role", "assistant");
+                    assistantWithTools.put("content", result.content() == null ? "" : result.content());
+                    List<Map<String, Object>> calls = new ArrayList<>();
+                    for (var call : result.toolCalls()) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("id", call.id());
+                        item.put("type", "function");
+                        Map<String, Object> fn = new LinkedHashMap<>();
+                        fn.put("name", call.name());
+                        fn.put("arguments", call.arguments());
+                        item.put("function", fn);
+                        calls.add(item);
+                    }
+                    assistantWithTools.put("tool_calls", calls);
+                    messages.add(assistantWithTools);
+
+                    for (var call : result.toolCalls()) {
+                        if (cancelled.contains(assistantId)) throw new StopGeneration();
+                        JsonNode args;
+                        try { args = json.readTree(call.arguments() == null ? "{}" : call.arguments()); }
+                        catch (Exception e) { args = json.createObjectNode(); }
+                        String key = call.name() + ":" + args;
+                        int times = repeats.merge(key, 1, Integer::sum);
+                        Map<String, Object> start = new LinkedHashMap<>();
+                        start.put("name", call.name());
+                        start.put("args", args);
+                        start.put("status", "start");
+                        registry.tool(assistantId, start);
+                        var outcome = times > 2
+                                ? new AgentToolRegistry.ToolResult("{\"error\":\"同一查询重复调用过多\"}", 0, "重复调用")
+                                : tools.execute(call.name(), args, ctx);
+                        Map<String, Object> end = new LinkedHashMap<>();
+                        end.put("name", call.name());
+                        end.put("args", args);
+                        end.put("status", "end");
+                        end.put("rowCount", outcome.rowCount());
+                        if (outcome.error() != null) end.put("error", outcome.error());
+                        registry.tool(assistantId, end);
+
+                        Map<String, Object> toolMessage = new LinkedHashMap<>();
+                        toolMessage.put("role", "tool");
+                        toolMessage.put("tool_call_id", call.id());
+                        toolMessage.put("content", outcome.content());
+                        messages.add(toolMessage);
+                    }
+                    result = client.stream(config, messages, text -> {
+                        if (cancelled.contains(assistantId)) throw new StopGeneration();
+                        buffer.append(text);
+                        registry.delta(assistantId, text);
+                    }, text -> {
+                        if (cancelled.contains(assistantId)) throw new StopGeneration();
+                        reasoning.append(text);
+                        registry.reason(assistantId, text);
+                    }, specs);
+                }
+
+                repo.finishMessage(assistantId, buffer.toString(), "DONE", null,
                         result.promptTokens(), result.completionTokens(), result.totalTokens(),
-                        result.reasoning());
+                        reasoning.toString());
                 Map<String, Object> meta = new LinkedHashMap<>();
                 meta.put("messageId", assistantId);
                 meta.put("promptTokens", result.promptTokens());

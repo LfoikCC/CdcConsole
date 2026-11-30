@@ -1,0 +1,227 @@
+<script setup>
+/**
+ * 全局智能体浮窗：不依赖路由，不改地址栏；打开时自动带上当前页面上下文。
+ * 会话存在 localStorage，标题带 [FLOAT] 前缀，不出现在左侧会话树。
+ */
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Bot, Globe, Sparkles, X } from 'lucide-vue-next'
+import { api } from '../../api'
+import { CdcMessage } from '../ui/feedback'
+import MessageItem from './MessageItem.vue'
+import Composer from './Composer.vue'
+import { streamMessage } from '../../agent/stream'
+import { pageContext } from '../../agent/pageContext'
+import { useNativeDrag } from '../../agent/useNativeDrag'
+
+const STORAGE_KEY = 'cdc-floating-conversation-id'
+const props = defineProps({ open: { type: Boolean, default: false } })
+const emit = defineEmits(['close'])
+
+const messages = ref([])
+const conversationId = ref(null)
+const busy = ref(false)
+const error = ref('')
+const toolStatus = ref(null)
+const configured = ref(false)
+const modelName = ref('')
+const listEl = ref(null)
+const panelDrag = useNativeDrag('cdc-float-panel-pos')
+const panelEl = panelDrag.elRef
+let controller = null
+let flushTimer = null
+let pendingText = ''
+let streamingMessage = null
+let alive = false
+
+const hasContext = computed(() => !!pageContext.dashboardId)
+const suggestions = computed(() => {
+  if (!hasContext.value) return ['帮我写一段 SQL', '解释一下这个字段的含义']
+  return pageContext.mode === 'edit'
+    ? ['这张看板的指标配置有什么问题？', '帮我检查卡片的数据集']
+    : ['这张看板有哪些卡片？', '第 1 张卡片的数据口径是什么？']
+})
+
+async function ensureConversation() {
+  if (conversationId.value) return conversationId.value
+  const created = await api('/agent/conversations', {
+    method: 'POST', body: JSON.stringify({ title: '[FLOAT]数据看板助手' })
+  })
+  conversationId.value = created.id
+  localStorage.setItem(STORAGE_KEY, String(created.id))
+  return created.id
+}
+
+async function loadStatus() {
+  try {
+    const body = await api('/agent/status')
+    configured.value = !!body.configured
+    modelName.value = body.model || ''
+  } catch (e) { error.value = e.message }
+}
+
+async function loadMessages() {
+  if (!conversationId.value) return
+  try {
+    const body = await api(`/agent/conversations/${conversationId.value}/messages`)
+    messages.value = body.messages || []
+  } catch { /* 浮窗不因历史加载失败而不可用 */ }
+}
+
+function flushDelta() {
+  flushTimer = null
+  if (streamingMessage && pendingText) {
+    streamingMessage.content += pendingText
+    pendingText = ''
+    nextTick(scrollToBottom)
+  }
+}
+
+function scrollToBottom() {
+  const el = listEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+async function runStream(id, target) {
+  streamingMessage = target
+  pendingText = ''
+  controller = new AbortController()
+  try {
+    await streamMessage(id, {
+      signal: controller.signal,
+      onDelta(text) {
+        pendingText += text
+        if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
+      },
+      onReason(text) {
+        if (!streamingMessage) return
+        streamingMessage.reasoning = (streamingMessage.reasoning || '') + text
+      },
+      onTool(payload) {
+        if (!alive) return
+        toolStatus.value = payload
+      },
+      async onDone() {
+        if (!alive) return
+        if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
+        streamingMessage = null
+        toolStatus.value = null
+        busy.value = false
+        await loadMessages()
+        scrollToBottom()
+      },
+      onError(message) {
+        if (!alive) return
+        error.value = message
+        CdcMessage.error(message)
+        busy.value = false
+      }
+    })
+  } catch (e) {
+    if (e.name !== 'AbortError' && alive) {
+      error.value = e.message
+      CdcMessage.error(e.message)
+    }
+  } finally {
+    if (!alive) return
+    if (flushTimer) clearTimeout(flushTimer)
+    streamingMessage = null
+    busy.value = false
+    controller = null
+  }
+}
+
+async function send(content, search = false, attachments = []) {
+  if (busy.value || !configured.value) return
+  busy.value = true
+  error.value = ''
+  toolStatus.value = null
+  try {
+    const id = await ensureConversation()
+    const sent = await api(`/agent/conversations/${id}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content, search, attachments,
+        context: hasContext.value
+          ? { dashboardId: pageContext.dashboardId, mode: pageContext.mode }
+          : null
+      })
+    })
+    messages.value.push({ id: sent.userMessageId, role: 'user', content, status: 'DONE', createdAt: new Date().toISOString() })
+    const assistant = { id: sent.assistantId, role: 'assistant', content: '', status: 'STREAMING', createdAt: new Date().toISOString() }
+    messages.value.push(assistant)
+    await nextTick()
+    scrollToBottom()
+    await runStream(sent.assistantId, messages.value[messages.value.length - 1])
+  } catch (e) {
+    error.value = e.message
+    CdcMessage.error(e.message)
+    busy.value = false
+  }
+}
+
+function stop() {
+  if (controller) controller.abort()
+}
+
+function close() {
+  stop()
+  emit('close')
+}
+
+watch(() => props.open, async open => {
+  alive = open
+  if (!open) { stop(); return }
+  await Promise.all([loadStatus(), loadMessages()])
+  await nextTick()
+  panelDrag.apply()
+  nextTick(scrollToBottom)
+})
+
+onMounted(() => {
+  const saved = localStorage.getItem(STORAGE_KEY)
+  if (saved) conversationId.value = Number(saved)
+  loadStatus()
+})
+
+onBeforeUnmount(() => {
+  alive = false
+  stop()
+  if (flushTimer) clearTimeout(flushTimer)
+})
+</script>
+
+<template>
+  <div v-if="open" ref="panelEl" class="agent-float-panel">
+    <div class="agent-float-head" @pointerdown="panelDrag.onPointerDown">
+      <div class="agent-float-title"><Bot :size="16"/><span>智能体助手</span></div>
+      <button type="button" class="icon-btn" aria-label="关闭智能体" @pointerdown.stop @click="close"><X :size="15"/></button>
+    </div>
+    <div class="agent-float-context">
+      <template v-if="hasContext">
+        <Globe :size="13"/>
+        <span>已感知：{{ pageContext.mode === 'edit' ? '编辑中' : '看板' }}「{{ pageContext.title }}」</span>
+      </template>
+      <template v-else><Sparkles :size="13"/><span>随时提问，回答由 AI 生成</span></template>
+    </div>
+    <div ref="listEl" class="agent-float-messages">
+      <div v-if="!messages.length" class="agent-float-empty">
+        <Sparkles :size="22"/>
+        <p>有什么可以帮你？</p>
+        <div class="agent-float-suggestions">
+          <button v-for="text in suggestions" :key="text" type="button" @click="send(text)">{{ text }}</button>
+        </div>
+      </div>
+      <template v-else>
+        <MessageItem v-for="item in messages" :key="item.id" :message="item"/>
+        <div v-if="toolStatus" class="agent-float-tool">
+          <Globe :size="12"/>
+          <span v-if="toolStatus.status === 'start'">正在{{ toolStatus.name === 'query_card_data' ? '查询卡片数据' : '获取看板信息' }}…</span>
+          <span v-else>已取回 {{ toolStatus.rowCount || 0 }} 行数据</span>
+        </div>
+        <div v-if="error" class="agent-float-error">{{ error }}</div>
+      </template>
+    </div>
+    <Composer :busy="busy" :disabled="!configured" :model="modelName" :search-configured="true"
+              @send="send" @stop="stop"/>
+  </div>
+</template>

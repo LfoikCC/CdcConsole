@@ -26,6 +26,7 @@ public class AgentStreamRegistry {
     private static final class Session {
         final List<String> chunks = new ArrayList<>();
         final List<String> reasonChunks = new ArrayList<>();
+        final List<Map<String, Object>> toolEvents = new ArrayList<>();
         final List<SseEmitter> subscribers = new ArrayList<>();
         boolean finished;
         String endEvent;
@@ -57,6 +58,7 @@ public class AgentStreamRegistry {
                 emitter.send(SseEmitter.event().name("meta").data(Map.of("messageId", messageId)));
                 // 先重放思考过程，再重放正文，这样刷新页面看到的内容顺序和生成时一致
                 for (String chunk : session.reasonChunks) send(emitter, "reason", Map.of("text", chunk));
+                for (Map<String, Object> event : session.toolEvents) send(emitter, "tool", event);
                 for (String chunk : session.chunks) send(emitter, "delta", Map.of("text", chunk));
                 if (session.finished) {
                     send(emitter, session.endEvent, session.endData == null ? Map.of() : json.readTree(session.endData));
@@ -92,6 +94,16 @@ public class AgentStreamRegistry {
         synchronized (session) {
             session.reasonChunks.add(text);
             broadcast(session, "reason", Map.of("text", text));
+        }
+    }
+
+    /** 工具调用过程：start / end 都推，刷新页面能重放已经发生的查询。 */
+    public void tool(long messageId, Map<String, Object> payload) {
+        Session session = sessions.get(messageId);
+        if (session == null) return;
+        synchronized (session) {
+            session.toolEvents.add(payload);
+            broadcast(session, "tool", payload);
         }
     }
 

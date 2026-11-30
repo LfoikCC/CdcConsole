@@ -1,6 +1,7 @@
 package com.cdcplatform.repository;
 
 import com.cdcplatform.config.AgentProperties;
+import com.cdcplatform.model.agent.AgentModels.Attachment;
 import com.cdcplatform.model.agent.AgentModels.Config;
 import com.cdcplatform.model.agent.AgentModels.Conversation;
 import com.cdcplatform.model.agent.AgentModels.Folder;
@@ -34,7 +35,8 @@ public class AgentRepository {
     // ------------------------------------------------------------ conversations
 
     public List<Conversation> conversations(long ownerId, String keyword, int page, int size) {
-        String where = " WHERE c.owner_id = :owner";
+        // 浮窗会话标题带 [FLOAT] 前缀，只在浮窗内部用，不出现在左侧会话树
+        String where = " WHERE c.owner_id = :owner AND c.title NOT LIKE '[FLOAT]%'";
         var spec = jdbc.sql("SELECT c.* FROM agent_conversation c" + where
                         + (keyword == null || keyword.isBlank() ? "" : " AND LOWER(c.title) LIKE :keyword")
                         + " ORDER BY c.updated_at DESC, c.id DESC LIMIT :limit OFFSET :offset")
@@ -46,7 +48,7 @@ public class AgentRepository {
 
     public long countConversations(long ownerId, String keyword) {
         boolean hasKeyword = keyword != null && !keyword.isBlank();
-        var spec = jdbc.sql("SELECT COUNT(*) FROM agent_conversation c WHERE c.owner_id = :owner"
+        var spec = jdbc.sql("SELECT COUNT(*) FROM agent_conversation c WHERE c.owner_id = :owner AND c.title NOT LIKE '[FLOAT]%'"
                         + (hasKeyword ? " AND LOWER(c.title) LIKE :keyword" : ""))
                 .param("owner", ownerId);
         if (hasKeyword) spec = spec.param("keyword", "%" + keyword.toLowerCase() + "%");
@@ -135,6 +137,12 @@ public class AgentRepository {
                 .param("reasoning", reasoning == null ? "" : reasoning).update();
     }
 
+    /** 搜索结果与消息一起落库：刷新页面后「搜索了 N 个网页」入口还在。 */
+    public void saveSearch(long id, String json) {
+        jdbc.sql("UPDATE agent_message SET search_json = :json WHERE id = :id")
+                .param("id", id).param("json", json == null ? "" : json).update();
+    }
+
     /** 服务重启后内存里的流全丢了：把残留的 STREAMING 标成失败，让前端提示重试。 */
     public int markStaleStreamingFailed() {
         return jdbc.sql("""
@@ -157,7 +165,40 @@ public class AgentRepository {
                 (Integer) rs.getObject("completion_tokens"), (Integer) rs.getObject("total_tokens"),
                 rs.getObject("created_at", java.time.OffsetDateTime.class),
                 rs.getObject("completed_at", java.time.OffsetDateTime.class),
-                rs.getString("reasoning"));
+                rs.getString("reasoning"), rs.getString("search_json"),
+                rs.getString("attachments_json"));
+    }
+
+    // ------------------------------------------------------------ attachments
+
+    public void saveAttachment(Attachment item, long ownerId, String storagePath) {
+        jdbc.sql("""
+                INSERT INTO agent_attachment(id, owner_id, file_name, content_type, size_bytes, storage_path)
+                VALUES (:id, :owner, :name, :type, :size, :path)
+                """).param("id", item.id()).param("owner", ownerId).param("name", item.name())
+                .param("type", item.contentType()).param("size", item.size()).param("path", storagePath).update();
+    }
+
+    public Optional<Attachment> attachment(long id, long ownerId) {
+        return jdbc.sql("""
+                SELECT id, file_name, content_type, size_bytes, storage_path FROM agent_attachment
+                 WHERE id = :id AND owner_id = :owner
+                """).param("id", id).param("owner", ownerId)
+                .query((rs, n) -> new Attachment(rs.getLong("id"), rs.getString("file_name"),
+                        rs.getString("content_type"), rs.getLong("size_bytes"),
+                        "/api/agent/attachments/" + rs.getLong("id") + "/download"))
+                .optional();
+    }
+
+    public Optional<String> attachmentPath(long id, long ownerId) {
+        return jdbc.sql("SELECT storage_path FROM agent_attachment WHERE id = :id AND owner_id = :owner")
+                .param("id", id).param("owner", ownerId).query(String.class).optional();
+    }
+
+    /** 把附件清单随消息落库，刷新后前端仍能展示缩略图与下载入口。 */
+    public void saveAttachments(long messageId, String json) {
+        jdbc.sql("UPDATE agent_message SET attachments_json = :json WHERE id = :id")
+                .param("id", messageId).param("json", json == null ? "" : json).update();
     }
 
     /** 把会话移动到某个项目文件夹；folderId 为空表示移到「未分类」。 */

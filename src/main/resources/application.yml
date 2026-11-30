@@ -70,6 +70,7 @@ cdc:
     timeout-seconds: ${CDC_AGENT_TIMEOUT:120}
     max-context-messages: ${CDC_AGENT_CONTEXT_MESSAGES:20}
     max-context-chars: ${CDC_AGENT_CONTEXT_CHARS:24000}
+    attachment-directory: ${CDC_AGENT_ATTACHMENTS:./data}/agent/attachments
   dataset:
     directory: ${CDC_DATA_DIR:./data}/datasets
     storage-schema: ${CDC_DATASET_SCHEMA:DATASET_STORE}

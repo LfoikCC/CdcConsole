@@ -1,15 +1,40 @@
 <script setup>
 /** 我发的消息靠右成气泡；AI 回复靠左平铺。思考过程单独折叠展示。 */
 import { computed, ref, watch } from 'vue'
-import { AlertCircle, Brain, ChevronDown, RotateCw } from 'lucide-vue-next'
+import { AlertCircle, Brain, ChevronDown, Globe, RotateCw } from 'lucide-vue-next'
 import MarkdownView from './MarkdownView.vue'
 
 const props = defineProps({ message: { type: Object, required: true } })
-const emit = defineEmits(['retry'])
+const emit = defineEmits(['retry', 'search'])
 
-// 生成中默认展开让人看到思考过程，结束后保持原状，用户可自行折叠
+const attachments = computed(() => {
+  if (!props.message.attachmentsJson) return []
+  try {
+    const parsed = JSON.parse(props.message.attachmentsJson)
+    return Array.isArray(parsed) ? parsed : []
+  } catch { return [] }
+})
+function isImage(item) { return !!item.contentType && item.contentType.startsWith('image/') }
+
+const searchPayload = computed(() => {
+  if (!props.message.searchJson) return null
+  try {
+    const parsed = JSON.parse(props.message.searchJson)
+    return parsed?.results?.length ? parsed : null
+  } catch { return null }
+})
+
+// 生成中自动展开看思考过程，回答完成后自动折叠；用户中途手动收起则保持收起
 const reasonOpen = ref(props.message.status === 'STREAMING')
-watch(() => props.message.status, status => { if (status === 'STREAMING') reasonOpen.value = true })
+let manualClosed = false
+watch(() => props.message.status, status => {
+  if (status === 'STREAMING') { reasonOpen.value = true; manualClosed = false }
+  else if (!manualClosed) reasonOpen.value = false
+})
+function toggleReason() {
+  manualClosed = reasonOpen.value
+  reasonOpen.value = !reasonOpen.value
+}
 
 const elapsed = computed(() => {
   const item = props.message
@@ -25,10 +50,22 @@ const elapsed = computed(() => {
 <template>
   <div class="agent-message" :class="message.role === 'user' ? 'is-user' : 'is-assistant'">
     <div class="agent-message-main">
-      <div v-if="message.role === 'user'" class="agent-user-text">{{ message.content }}</div>
+      <div v-if="message.role === 'user'">
+        <div class="agent-user-attachments">
+          <template v-for="(item, index) in attachments" :key="index">
+            <a v-if="item.url && isImage(item)" :href="item.url" target="_blank" rel="noopener" :title="item.name">
+              <img :src="item.url" :alt="item.name"/>
+            </a>
+            <a v-else-if="item.url" :href="item.url" target="_blank" rel="noopener" class="agent-user-file" :title="item.name">
+              {{ item.name }}
+            </a>
+          </template>
+        </div>
+        <div v-if="message.content" class="agent-user-text">{{ message.content }}</div>
+      </div>
       <template v-else>
         <div v-if="message.reasoning" class="agent-reason">
-          <button type="button" class="agent-reason-head" :aria-expanded="reasonOpen" @click="reasonOpen = !reasonOpen">
+          <button type="button" class="agent-reason-head" :aria-expanded="reasonOpen" @click="toggleReason">
             <Brain :size="13"/>
             <span>已思考<template v-if="elapsed != null">（用时 {{ elapsed }} 秒）</template></span>
             <ChevronDown :size="12" :class="{ 'is-open': reasonOpen }"/>
@@ -36,6 +73,10 @@ const elapsed = computed(() => {
           <div v-if="reasonOpen" class="agent-reason-body">{{ message.reasoning }}</div>
         </div>
         <MarkdownView :content="message.content || ''"/>
+        <button v-if="searchPayload" type="button" class="agent-search-chip"
+                @click="emit('search', searchPayload)">
+          <Globe :size="12"/>搜索了 {{ searchPayload.results.length }} 个网页
+        </button>
         <div v-if="message.status === 'STREAMING'" class="agent-cursor" aria-label="生成中"/>
         <div v-if="message.status === 'FAILED'" class="agent-message-error">
           <AlertCircle :size="12"/>

@@ -12,6 +12,7 @@ import DashboardFilterBar from '../../components/bi/DashboardFilterBar.vue'
 import FilterWizard from '../../components/bi/FilterWizard.vue'
 import { blankConfig, cardMeta, toCardPayload } from '../../components/bi/biCards'
 import { normalizeFilter } from '../../components/bi/biFilters'
+import { setDashboardContext, clearDashboardContext } from '../../agent/pageContext'
 import { compact, freeSlot, settle } from '../../components/bi/biLayout'
 
 const route = useRoute()
@@ -119,6 +120,7 @@ onMounted(load)
 onBeforeUnmount(() => {
   clearTimeout(titleTimer)
   clearTimeout(autoSaveTimer)
+  clearDashboardContext()
 })
 
 /**
@@ -165,6 +167,12 @@ async function load() {
     dirty.value = false
     editingKey.value = ''
     selectedKey.value = ''
+    // 编辑页是草稿，mode=edit 让 AI 取数走未发布版本
+    setDashboardContext({
+      dashboardId: detail.id ?? route.params.id,
+      mode: 'edit', title: detail.name,
+      cards: detail.cards || []
+    })
     ready = true
   } catch (e) {
     CdcMessage.error(e.message)

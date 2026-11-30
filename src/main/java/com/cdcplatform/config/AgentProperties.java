@@ -20,6 +20,8 @@ public class AgentProperties {
     private int timeoutSeconds = 120;
     private int maxContextMessages = 20;
     private int maxContextChars = 24000;
+    /** 附件落盘目录；为空时退回 ./data/agent/attachments。 */
+    private String attachmentDirectory = "";
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -37,4 +39,8 @@ public class AgentProperties {
     public void setMaxContextMessages(int maxContextMessages) { this.maxContextMessages = maxContextMessages; }
     public int getMaxContextChars() { return maxContextChars; }
     public void setMaxContextChars(int maxContextChars) { this.maxContextChars = maxContextChars; }
+    public String getAttachmentDirectory() { return attachmentDirectory; }
+    public void setAttachmentDirectory(String attachmentDirectory) {
+        this.attachmentDirectory = attachmentDirectory == null ? "" : attachmentDirectory;
+    }
 }

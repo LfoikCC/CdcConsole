@@ -23,7 +23,7 @@ class AgentPromptBuilderTest {
 
     private static Message message(long id, String role, String content) {
         return new Message(id, 1, role, content, "DONE", null, null, null, null, null,
-                OffsetDateTime.now(), OffsetDateTime.now(), null);
+                OffsetDateTime.now(), OffsetDateTime.now(), null, null, null);
     }
 
     @Test
@@ -47,7 +47,7 @@ class AgentPromptBuilderTest {
         List<Message> history = List.of(
                 message(1, "user", "已完成"),
                 new Message(2, 1, "assistant", "", "STREAMING", null, null, null, null, null,
-                        OffsetDateTime.now(), null, null));
+                        OffsetDateTime.now(), null, null, null, null));
         var result = builder(20, 24000).build(history, "继续");
         assertThat(result).hasSize(3); // system + 1 条完成的历史 + 当前输入
         assertThatThrownBy(() -> builder(20, 24000).build(history, "  "))

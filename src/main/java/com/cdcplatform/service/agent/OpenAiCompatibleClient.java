@@ -14,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -32,7 +33,8 @@ import java.util.function.Consumer;
  */
 @Component
 public class OpenAiCompatibleClient {
-    private static final long IDLE_TIMEOUT_MS = 60_000;
+    /** 工具回灌后模型要重新读上下文，首 token 可能很慢；给足 3 分钟避免误杀。 */
+    private static final long IDLE_TIMEOUT_MS = 180_000;
     private final ObjectMapper json;
     private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "agent-stream-watchdog");
@@ -44,8 +46,15 @@ public class OpenAiCompatibleClient {
             .executor(Executors.newVirtualThreadPerTaskExecutor())
             .build();
 
+    /** 工具调用：name 与 arguments 都是增量分片，按 index 累积后在 [DONE] 时组完整。 */
+    public record ToolCall(String id, String name, String arguments) {}
+
     public record StreamResult(String content, String reasoning, Integer promptTokens,
-                               Integer completionTokens, Integer totalTokens) {}
+                               Integer completionTokens, Integer totalTokens, List<ToolCall> toolCalls) {
+        public StreamResult(String content, String reasoning, Integer pin, Integer pout, Integer total) {
+            this(content, reasoning, pin, pout, total, List.of());
+        }
+    }
 
     public OpenAiCompatibleClient(ObjectMapper json) {
         this.json = json;
@@ -54,17 +63,29 @@ public class OpenAiCompatibleClient {
     public StreamResult stream(Config config, List<Map<String, Object>> messages,
                                Consumer<String> onDelta, Consumer<String> onReason)
             throws Exception {
+        return stream(config, messages, onDelta, onReason, null);
+    }
+
+    public StreamResult stream(Config config, List<Map<String, Object>> messages,
+                               Consumer<String> onDelta, Consumer<String> onReason,
+                               List<Map<String, Object>> tools)
+            throws Exception {
         if (config == null || config.baseUrl() == null || config.baseUrl().isBlank()
                 || config.model() == null || config.model().isBlank()) {
             throw new IllegalStateException("智能体服务未配置");
         }
         String base = config.baseUrl().replaceAll("/+$", "");
-        String body = json.writeValueAsString(Map.of(
-                "model", config.model(),
-                "messages", messages,
-                "stream", true,
-                "stream_options", Map.of("include_usage", true),
-                "max_tokens", config.maxTokens()));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", config.model());
+        payload.put("messages", messages);
+        payload.put("stream", true);
+        payload.put("stream_options", Map.of("include_usage", true));
+        payload.put("max_tokens", config.maxTokens());
+        if (tools != null && !tools.isEmpty()) {
+            payload.put("tools", tools);
+            payload.put("tool_choice", "auto");
+        }
+        String body = json.writeValueAsString(payload);
 
         var request = HttpRequest.newBuilder(URI.create(base + "/chat/completions"))
                 .timeout(Duration.ofSeconds(Math.max(30, config.timeoutSeconds())))
@@ -91,6 +112,7 @@ public class OpenAiCompatibleClient {
             }
             StringBuilder content = new StringBuilder();
             StringBuilder reasoning = new StringBuilder();
+            Map<Integer, ToolAcc> toolAcc = new LinkedHashMap<>();
             Integer pin = null, pout = null, total = null;
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
@@ -136,13 +158,38 @@ public class OpenAiCompatibleClient {
                             content.append(text);
                             onDelta.accept(text);
                         }
+                        // 工具调用按 index 累积：首帧带 id/name，后续帧只有 arguments 分片
+                        JsonNode calls = deltaNode.get("tool_calls");
+                        if (calls != null && calls.isArray()) {
+                            for (JsonNode call : calls) {
+                                int index = call.path("index").asInt();
+                                ToolAcc acc = toolAcc.computeIfAbsent(index, key -> new ToolAcc());
+                                JsonNode id = call.get("id");
+                                if (id != null && !id.isNull() && !id.asText().isEmpty()) acc.id = id.asText();
+                                JsonNode fn = call.get("function");
+                                if (fn != null && !fn.isNull()) {
+                                    JsonNode name = fn.get("name");
+                                    if (name != null && !name.isNull()) acc.name.append(name.asText());
+                                    JsonNode args = fn.get("arguments");
+                                    if (args != null && !args.isNull()) acc.arguments.append(args.asText());
+                                }
+                            }
+                        }
                     }
                 }
             }
-            return new StreamResult(content.toString(), reasoning.toString(), pin, pout, total);
+            List<ToolCall> calls = new ArrayList<>();
+            toolAcc.forEach((index, acc) -> calls.add(new ToolCall(acc.id, acc.name.toString(), acc.arguments.toString())));
+            return new StreamResult(content.toString(), reasoning.toString(), pin, pout, total, calls);
         } finally {
             watchdog.cancel(false);
         }
+    }
+
+    private static final class ToolAcc {
+        String id = "";
+        final StringBuilder name = new StringBuilder();
+        final StringBuilder arguments = new StringBuilder();
     }
 
     private static Integer intOrNull(JsonNode node) {

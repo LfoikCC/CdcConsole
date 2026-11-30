@@ -2,6 +2,7 @@ package com.cdcplatform.service.agent;
 
 import com.cdcplatform.config.AgentProperties;
 import com.cdcplatform.model.agent.AgentModels.Message;
+import com.cdcplatform.model.agent.AgentModels.SearchResult;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -24,6 +25,12 @@ public class AgentPromptBuilder {
             给出代码时必须使用带语言标记的三反引号围栏，例如 ```sql、```html、```js。
             HTML / CSS / JavaScript 代码会被放进沙箱预览，请给出可直接运行的完整片段。
             不要输出伪造的执行结果；不确定就说不确定。
+            当前页面若有数据看板：
+            - 看有哪些卡片、有哪些列：调用 get_dashboard_context（无参数）。
+            - 算总数、汇总、平均、分组统计：调用 aggregate_card_data，传 cardId 与 metrics（如 {"column":"金额","agg":"SUM"}），
+              必要时加 dimensions 分组、filters 筛选；它在数据库侧聚合，返回全量结果。
+            - 只要看几行样例：调用 query_card_data（只返回前 20 行明细）。禁止用明细逐行相加算汇总。
+            一次只调用真正需要的那个工具，不要试探或重复调用。回答时说明数据来自哪张卡片，不要编造数值。
             """;
 
     private final AgentProperties properties;
@@ -33,11 +40,34 @@ public class AgentPromptBuilder {
     }
 
     public List<Map<String, Object>> build(List<Message> history, String userContent) {
+        return build(history, userContent, null, null);
+    }
+
+    public List<Map<String, Object>> build(List<Message> history, String userContent, List<SearchResult> sources) {
+        return build(history, userContent, sources, null);
+    }
+
+    /**
+     * 带附件时最后一条 user 的 content 是多模态数组（文本 + 图片 data URL + 文件文本），
+     * 没有附件时仍是纯 String，保持既有调用与测试不变。
+     */
+    public List<Map<String, Object>> build(List<Message> history, String userContent,
+                                           List<SearchResult> sources, List<Map<String, Object>> contentParts) {
         if (userContent == null || userContent.isBlank()) throw new IllegalArgumentException("消息内容不能为空");
         if (userContent.length() > MAX_SINGLE_CHARS) throw new IllegalArgumentException("单条消息不能超过 32000 字");
 
         List<Map<String, Object>> result = new ArrayList<>();
         result.add(message("system", SYSTEM));
+        if (sources != null && !sources.isEmpty()) {
+            StringBuilder context = new StringBuilder("以下是联网搜索到的资料，回答时优先依据这些内容，并在正文中用 [序号] 标注引用。\n");
+            for (int i = 0; i < sources.size(); i += 1) {
+                SearchResult source = sources.get(i);
+                context.append("[").append(i + 1).append("] ").append(source.title())
+                        .append("\n链接：").append(source.url())
+                        .append("\n摘要：").append(source.snippet()).append("\n");
+            }
+            result.add(message("system", context.toString()));
+        }
 
         List<Message> usable = (history == null ? List.<Message>of() : history).stream()
                 .filter(item -> "DONE".equals(item.status()) && item.content() != null && !item.content().isBlank())
@@ -55,13 +85,17 @@ public class AgentPromptBuilder {
             kept.remove(0);
         }
         for (Message item : kept) {
-            if (item == null) result.add(message("user", userContent));
-            else result.add(message(item.role(), item.content()));
+            if (item == null) {
+                result.add(message("user", contentParts == null || contentParts.isEmpty()
+                        ? (Object) userContent : contentParts));
+            } else {
+                result.add(message(item.role(), item.content()));
+            }
         }
         return result;
     }
 
-    private static Map<String, Object> message(String role, String content) {
+    private static Map<String, Object> message(String role, Object content) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("role", role);
         row.put("content", content);

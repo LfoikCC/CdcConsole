@@ -4,7 +4,9 @@ import { onMounted, reactive, ref } from 'vue'
 import { api } from '../../api'
 import { CdcMessage } from '../ui/feedback'
 
-const form = reactive({ enabled: false, baseUrl: '', apiKey: '', model: '', maxTokens: 2048, timeoutSeconds: 120 })
+const form = reactive({
+  enabled: false, baseUrl: '', apiKey: '', model: '', maxTokens: 2048, timeoutSeconds: 120
+})
 const apiKeyConfigured = ref(false)
 const apiKeyMasked = ref('')
 const busy = ref(false)
