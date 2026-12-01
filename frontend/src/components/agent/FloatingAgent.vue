@@ -14,7 +14,11 @@ import { pageContext } from '../../agent/pageContext'
 import { useNativeDrag } from '../../agent/useNativeDrag'
 
 const STORAGE_KEY = 'cdc-floating-conversation-id'
-const props = defineProps({ open: { type: Boolean, default: false } })
+const props = defineProps({
+  open: { type: Boolean, default: false },
+  /** 打开时按钮的位置（视口坐标），浮窗贴着它展开。 */
+  anchor: { type: Object, default: null }
+})
 const emit = defineEmits(['close'])
 
 const messages = ref([])
@@ -168,12 +172,34 @@ function close() {
   emit('close')
 }
 
+/** 浮窗贴着按钮展开：优先向左上生长，上方或左侧放不下就改为向右下生长。 */
+function placeByAnchor() {
+  const el = panelEl.value
+  if (!el) return
+  const a = props.anchor
+  if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+    el.style.left = ''
+    el.style.top = ''
+    el.style.right = '24px'
+    el.style.bottom = '24px'
+    return
+  }
+  const width = el.offsetWidth || 420
+  const height = el.offsetHeight || 640
+  // 右下角对齐按钮右下角；左边/上边空间不够时改成左上角对齐按钮左上角
+  let left = a.x + a.width - width
+  if (left < 8) left = a.x
+  let top = a.y + a.height - height
+  if (top < 8) top = a.y
+  panelDrag.placeAt(left, top)
+}
+
 watch(() => props.open, async open => {
   alive = open
   if (!open) { stop(); return }
   await Promise.all([loadStatus(), loadMessages()])
   await nextTick()
-  panelDrag.apply()
+  placeByAnchor()
   nextTick(scrollToBottom)
 })
 

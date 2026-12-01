@@ -11,6 +11,20 @@ export function useNativeDrag(key) {
   const elRef = ref(null)
   let state = null
 
+  /** 把元素放到指定坐标，并夹在可视区内。 */
+  function placeAt(left, top) {
+    const el = elRef.value
+    if (!el) return
+    const width = el.offsetWidth || 320
+    const height = el.offsetHeight || 240
+    const x = Math.min(window.innerWidth - width - 8, Math.max(8, left))
+    const y = Math.min(window.innerHeight - height - 8, Math.max(8, top))
+    el.style.left = `${x}px`
+    el.style.top = `${y}px`
+    el.style.right = 'auto'
+    el.style.bottom = 'auto'
+  }
+
   /** 挂载或路由切换后把存下来的位置贴回元素。 */
   function apply() {
     const el = elRef.value
@@ -30,7 +44,10 @@ export function useNativeDrag(key) {
 
   function onPointerDown(event) {
     if (event.button != null && event.button !== 0) return
-    const el = event.currentTarget
+    // 拖动的目标永远是这个 composable 绑定的元素（面板/FAB 本身），
+    // 不是 event.currentTarget——把手可能只是面板里的标题栏，拖它没用。
+    const el = elRef.value
+    if (!el) return
     const rect = el.getBoundingClientRect()
     state = {
       el, startX: event.clientX, startY: event.clientY,
@@ -76,5 +93,5 @@ export function useNativeDrag(key) {
     state = null
   }
 
-  return { elRef, apply, onPointerDown }
+  return { elRef, apply, placeAt, onPointerDown }
 }

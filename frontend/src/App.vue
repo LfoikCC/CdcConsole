@@ -32,7 +32,13 @@ const agentFabVisible=computed(()=>!immersive.value&&appKey.value!=='agent')
 const agentFabOpen=ref(false)
 const fabDrag=useNativeDrag('cdc-float-fab-pos')
 const fabEl=fabDrag.elRef
-function onFabClick() { agentFabOpen=true }
+// 浮窗按按钮当前位置展开：打开前记下按钮的视口坐标
+const fabAnchor=ref(null)
+function onFabClick() {
+  const el=fabEl.value
+  if(el){const r=el.getBoundingClientRect();fabAnchor.value={x:r.left,y:r.top,width:r.width,height:r.height}}
+  agentFabOpen.value=true
+}
 // FAB 出现/隐藏后把上次的位置贴回去
 watch([agentFabVisible,agentFabOpen],async()=>{await nextTick();fabDrag.apply()},{immediate:true})
 const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':appKey.value==='agent'?'/agent/chat':'/tasks')
@@ -103,9 +109,9 @@ onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.remo
   <cdc-modal v-model="passwordDialog" title="修改密码"><cdc-form><cdc-form-item label="当前密码"><cdc-input v-model="password.currentPassword" type="password" autocomplete="current-password"/></cdc-form-item><cdc-form-item label="新密码" help="至少 8 位，包含字母和数字"><cdc-input v-model="password.password" type="password" autocomplete="new-password"/></cdc-form-item><cdc-form-item label="确认新密码"><cdc-input v-model="password.confirmation" type="password" autocomplete="new-password"/></cdc-form-item></cdc-form><template #footer><cdc-button @click="passwordDialog=false">取消</cdc-button><cdc-button type="primary" :loading="busy" @click="changePassword">修改并重新登录</cdc-button></template></cdc-modal>
   <FeedbackHost/>
   <template v-if="agentFabVisible">
-    <FloatingAgent :open="agentFabOpen" @close="agentFabOpen=false"/>
+    <FloatingAgent :open="agentFabOpen" :anchor="fabAnchor" @close="agentFabOpen=false"/>
     <button v-if="!agentFabOpen" ref="fabEl" class="agent-fab"
             title="拖动调整位置，点击打开智能体" aria-label="打开智能体"
-            @pointerdown="fabDrag.onPointerDown" @click="agentFabOpen=true"><Bot :size="20"/></button>
+            @pointerdown="fabDrag.onPointerDown" @click="onFabClick"><Bot :size="20"/></button>
   </template>
 </template>
