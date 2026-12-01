@@ -72,7 +72,7 @@ describe('全局智能体浮窗', () => {
   })
 
   it('本地记的会话已失效时自动重建再发一次', async () => {
-    localStorage.setItem('cdc-floating-conversation-id', '999')
+    localStorage.setItem('cdc-float-conv-general', '999')
     let created = 0
     api.mockImplementation(async (path, options) => {
       if (path === '/agent/status') return { configured: true, model: 'test-model' }
@@ -97,8 +97,38 @@ describe('全局智能体浮窗', () => {
     await wrapper.find('.agent-send-btn').trigger('click')
     await flushPromises()
     expect(created).toBe(1)
-    expect(localStorage.getItem('cdc-floating-conversation-id')).toBe('777')
+    expect(localStorage.getItem('cdc-float-conv-general')).toBe('777')
     expect(api.mock.calls.some(([path, options]) =>
       path === '/agent/conversations/777/messages' && options?.method === 'POST')).toBe(true)
+  })
+
+  it('有看板时用看板独立的会话 key', async () => {
+    setDashboardContext({ dashboardId: 7503, mode: 'view', title: '销售监控' })
+    localStorage.setItem('cdc-float-conv-d-7503', '555')
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('有几个卡片')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+    expect(api.mock.calls.some(([path, options]) =>
+      path === '/agent/conversations/555/messages' && options?.method === 'POST')).toBe(true)
+    expect(localStorage.getItem('cdc-float-conv-general')).toBe(null)
+  })
+
+  it('新建会话会清掉当前页面的旧会话', async () => {
+    setDashboardContext({ dashboardId: 7503, mode: 'view', title: '销售监控' })
+    localStorage.setItem('cdc-float-conv-d-7503', '555')
+    api.mockImplementation(async (path, options) => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations/555/messages') return { messages: [{ id: 1, role: 'user', content: '旧问题' }] }
+      if (path === '/agent/conversations' && options?.method === 'POST') return { id: 888 }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    await wrapper.vm.$nextTick()
+    await wrapper.find('[aria-label="新建会话"]').trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('cdc-float-conv-d-7503')).toBe('888')
+    expect(wrapper.text()).not.toContain('旧问题')
   })
 })

@@ -278,6 +278,16 @@
 .agent-float-suggestions button:hover { color: var(--primary); border-color: var(--primary); }
 .agent-float-tool { display: flex; align-items: center; gap: 6px; margin: 8px 0; padding: 6px 9px; border-radius: 8px; background: var(--muted); color: var(--muted-fg); font-size: 11.5px; }
 .agent-float-tool svg { color: var(--primary); }
+/* 处理中：从发送那一刻就开始走秒，让用户确认请求已经发出去了 */
+.agent-float-pending { display: flex; align-items: center; gap: 6px; margin: 8px 0; padding: 6px 9px; border-radius: 8px; background: var(--muted); color: var(--fg); font-size: 11.5px; }
+.agent-float-pending svg { color: var(--primary); flex-shrink: 0; }
+.agent-spin { animation: agent-spin .9s linear infinite; }
+@keyframes agent-spin { to { transform: rotate(360deg); } }
+/* 打开/关闭：从按钮那一侧缩放淡入，不要突然闪现 */
+.agent-float-pop-enter-active { transition: opacity .16s ease-out, transform .22s cubic-bezier(.22, 1, .36, 1); }
+.agent-float-pop-leave-active { transition: opacity .12s ease-in, transform .12s ease-in; }
+.agent-float-pop-enter-from { opacity: 0; transform: scale(.9); }
+.agent-float-pop-leave-to { opacity: 0; transform: scale(.96); }
 .agent-float-error { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 11.5px; }
 .agent-float-panel .agent-composer { margin: 0 10px 10px; max-width: none; width: auto; box-shadow: none; }
 .agent-float-panel .agent-message.is-user .agent-message-main { flex: 0 1 88%; }

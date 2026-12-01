@@ -4,7 +4,7 @@
  * 会话存在 localStorage，标题带 [FLOAT] 前缀，不出现在左侧会话树。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bot, Globe, Sparkles, X } from 'lucide-vue-next'
+import { Bot, Globe, Loader2, Sparkles, SquarePen, X } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../ui/feedback'
 import MessageItem from './MessageItem.vue'
@@ -14,6 +14,7 @@ import { pageContext } from '../../agent/pageContext'
 import { useNativeDrag } from '../../agent/useNativeDrag'
 
 const STORAGE_KEY = 'cdc-floating-conversation-id'
+const LEGACY_KEY = STORAGE_KEY
 const props = defineProps({
   open: { type: Boolean, default: false },
   /** 打开时按钮的位置（视口坐标），浮窗贴着它展开。 */
@@ -37,6 +38,19 @@ let pendingText = ''
 let streamingMessage = null
 let alive = false
 
+// 处理中计时：从点发送开始逐秒刷新，让用户确认请求确实发出去了
+const pendingSeconds = ref(0)
+let pendingTimer = null
+function startPending() {
+  pendingSeconds.value = 0
+  clearInterval(pendingTimer)
+  pendingTimer = setInterval(() => { pendingSeconds.value += 1 }, 1000)
+}
+function stopPending() {
+  clearInterval(pendingTimer)
+  pendingTimer = null
+}
+
 const hasContext = computed(() => !!pageContext.dashboardId)
 const suggestions = computed(() => {
   if (!hasContext.value) return ['帮我写一段 SQL', '解释一下这个字段的含义']
@@ -45,13 +59,26 @@ const suggestions = computed(() => {
     : ['这张看板有哪些卡片？', '第 1 张卡片的数据口径是什么？']
 })
 
+/** 会话按页面隔离：每个看板一条，没有看板时共用一个通用会话。 */
+function storageKey() {
+  return pageContext.dashboardId
+    ? `cdc-float-conv-d-${pageContext.dashboardId}`
+    : 'cdc-float-conv-general'
+}
+
+function conversationTitle() {
+  if (!pageContext.dashboardId) return '[FLOAT]通用对话'
+  const name = (pageContext.title || '').trim()
+  return name ? `[FLOAT]${name}` : `[FLOAT]看板 ${pageContext.dashboardId}`
+}
+
 async function ensureConversation() {
   if (conversationId.value) return conversationId.value
   const created = await api('/agent/conversations', {
-    method: 'POST', body: JSON.stringify({ title: '[FLOAT]数据看板助手' })
+    method: 'POST', body: JSON.stringify({ title: conversationTitle() })
   })
   conversationId.value = created.id
-  localStorage.setItem(STORAGE_KEY, String(created.id))
+  localStorage.setItem(storageKey(), String(created.id))
   return created.id
 }
 
@@ -59,7 +86,23 @@ async function ensureConversation() {
 function resetConversation() {
   conversationId.value = null
   messages.value = []
-  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(storageKey())
+}
+
+/** 新建会话：清掉当前页面的旧会话，立刻建一条空的。 */
+async function newConversation() {
+  if (busy.value) return
+  stop()
+  conversationId.value = null
+  messages.value = []
+  error.value = ''
+  toolStatus.value = null
+  localStorage.removeItem(storageKey())
+  try {
+    await ensureConversation()
+  } catch (e) {
+    error.value = e.message
+  }
 }
 
 async function loadStatus() {
@@ -120,6 +163,7 @@ async function runStream(id, target) {
         streamingMessage = null
         toolStatus.value = null
         busy.value = false
+        stopPending()
         await loadMessages()
         scrollToBottom()
       },
@@ -128,6 +172,7 @@ async function runStream(id, target) {
         error.value = message
         CdcMessage.error(message)
         busy.value = false
+        stopPending()
       }
     })
   } catch (e) {
@@ -140,6 +185,7 @@ async function runStream(id, target) {
     if (flushTimer) clearTimeout(flushTimer)
     streamingMessage = null
     busy.value = false
+    stopPending()
     controller = null
   }
 }
@@ -161,6 +207,8 @@ async function send(content, search = false, attachments = []) {
   busy.value = true
   error.value = ''
   toolStatus.value = null
+  // 立刻开始计时：用户能看到请求确实发出去了，而不是只有一个闪烁的光标
+  startPending()
   try {
     let id = await ensureConversation()
     let sent
@@ -183,6 +231,7 @@ async function send(content, search = false, attachments = []) {
     error.value = e.message
     CdcMessage.error(e.message)
     busy.value = false
+    stopPending()
   }
 }
 
@@ -196,8 +245,8 @@ function close() {
 }
 
 /** 浮窗贴着按钮展开：优先向左上生长，上方或左侧放不下就改为向右下生长。 */
-function placeByAnchor() {
-  const el = panelEl.value
+function placeByAnchor(target) {
+  const el = target || panelEl.value
   if (!el) return
   const a = props.anchor
   if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) {
@@ -214,12 +263,51 @@ function placeByAnchor() {
   if (left < 8) left = a.x
   let top = a.y + a.height - height
   if (top < 8) top = a.y
-  panelDrag.placeAt(left, top)
+  left = Math.min(window.innerWidth - width - 8, Math.max(8, left))
+  top = Math.min(window.innerHeight - height - 8, Math.max(8, top))
+  el.style.left = `${left}px`
+  el.style.top = `${top}px`
+  el.style.right = 'auto'
+  el.style.bottom = 'auto'
 }
+
+/** 动画开始前摆好位置，并让缩放从按钮那一侧展开，看起来像从按钮长出来。 */
+function onBeforeEnter(el) {
+  placeByAnchor(el)
+  const a = props.anchor
+  if (!a) return
+  const left = parseFloat(el.style.left)
+  const top = parseFloat(el.style.top)
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return
+  const width = el.offsetWidth || 420
+  const height = el.offsetHeight || 640
+  const originX = Math.max(0, Math.min(100, ((a.x + a.width / 2 - left) / width) * 100))
+  const originY = Math.max(0, Math.min(100, ((a.y + a.height / 2 - top) / height) * 100))
+  el.style.transformOrigin = `${originX}% ${originY}%`
+}
+
+/** 当前页面对应的会话；页面切了就换一条，互不串味。 */
+function syncConversation() {
+  const saved = localStorage.getItem(storageKey())
+  const next = saved ? Number(saved) : null
+  if (next !== conversationId.value) {
+    conversationId.value = next
+    messages.value = []
+  }
+}
+
+watch(() => pageContext.dashboardId, async () => {
+  if (busy.value) stop()
+  error.value = ''
+  toolStatus.value = null
+  syncConversation()
+  if (props.open) await loadMessages()
+})
 
 watch(() => props.open, async open => {
   alive = open
-  if (!open) { stop(); return }
+  if (!open) { stop(); stopPending(); return }
+  syncConversation()
   await Promise.all([loadStatus(), loadMessages()])
   await nextTick()
   placeByAnchor()
@@ -227,9 +315,14 @@ watch(() => props.open, async open => {
 })
 
 onMounted(() => {
-  const saved = localStorage.getItem(STORAGE_KEY)
-  if (saved) conversationId.value = Number(saved)
+  // 旧版本只有一条全局会话，迁移到通用 key，升级后历史不丢
+  const legacy = localStorage.getItem(LEGACY_KEY)
+  if (legacy && !localStorage.getItem('cdc-float-conv-general')) {
+    localStorage.setItem('cdc-float-conv-general', legacy)
+  }
+  localStorage.removeItem(LEGACY_KEY)
   loadStatus()
+  syncConversation()
 })
 
 onBeforeUnmount(() => {
@@ -240,9 +333,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Transition name="agent-float-pop" @before-enter="onBeforeEnter">
   <div v-if="open" ref="panelEl" class="agent-float-panel">
     <div class="agent-float-head" @pointerdown="panelDrag.onPointerDown">
       <div class="agent-float-title"><Bot :size="16"/><span>智能体助手</span></div>
+      <button type="button" class="icon-btn" title="新建会话" aria-label="新建会话"
+              @pointerdown.stop @click="newConversation"><SquarePen :size="14"/></button>
       <button type="button" class="icon-btn" aria-label="关闭智能体" @pointerdown.stop @click="close"><X :size="15"/></button>
     </div>
     <div class="agent-float-context">
@@ -267,10 +363,15 @@ onBeforeUnmount(() => {
           <span v-if="toolStatus.status === 'start'">正在{{ toolStatus.name === 'query_card_data' ? '查询卡片数据' : '获取看板信息' }}…</span>
           <span v-else>已取回 {{ toolStatus.rowCount || 0 }} 行数据</span>
         </div>
+        <div v-if="busy" class="agent-float-pending">
+          <Loader2 :size="12" class="agent-spin"/>
+          <span>处理中 {{ pendingSeconds }}s</span>
+        </div>
         <div v-if="error" class="agent-float-error">{{ error }}</div>
       </template>
     </div>
     <Composer :busy="busy" :disabled="!configured" :model="modelName" :search-configured="true"
               @send="send" @stop="stop"/>
   </div>
+  </Transition>
 </template>
