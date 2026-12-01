@@ -40,11 +40,24 @@ let alive = false
 
 // 处理中计时：从点发送开始逐秒刷新，让用户确认请求确实发出去了
 const pendingSeconds = ref(0)
+const pendingPhase = ref('search')
+const hasFirstToken = ref(false)
 let pendingTimer = null
 function startPending() {
   pendingSeconds.value = 0
+  pendingPhase.value = 'search'
+  hasFirstToken.value = false
   clearInterval(pendingTimer)
   pendingTimer = setInterval(() => { pendingSeconds.value += 1 }, 1000)
+}
+// 分阶段说明在等什么，避免「卡住几分钟」时用户只能看到一个转圈
+const pendingLabel = computed(() => {
+  if (hasFirstToken.value) return `生成中 ${pendingSeconds.value}s`
+  if (pendingPhase.value === 'search') return `正在搜索资料并连接模型… ${pendingSeconds.value}s`
+  return `已连接模型，等待响应… ${pendingSeconds.value}s`
+})
+function markFirstToken() {
+  if (!hasFirstToken.value) { hasFirstToken.value = true; pendingPhase.value = 'stream' }
 }
 function stopPending() {
   clearInterval(pendingTimer)
@@ -318,6 +331,7 @@ async function runStream(id, target) {
     await streamMessage(id, {
       signal: controller.signal,
       onDelta(text) {
+        markFirstToken()
         pendingText += text
         if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
       },
@@ -393,6 +407,7 @@ async function send(content, search = false, attachments = []) {
       id = await ensureConversation()
       sent = await postMessage(id, content, search, attachments)
     }
+    pendingPhase.value = 'connect'
     messages.value.push({ id: sent.userMessageId, role: 'user', content, status: 'DONE', createdAt: new Date().toISOString() })
     const assistant = { id: sent.assistantId, role: 'assistant', content: '', status: 'STREAMING', createdAt: new Date().toISOString() }
     messages.value.push(assistant)
@@ -566,10 +581,9 @@ onBeforeUnmount(() => {
       </div>
       <MessageItem v-for="item in messages" :key="item.id" :message="item"/>
       <!-- 进度与错误独立于 messages：搜索/等 POST 返回时还没有消息，也必须看得见 -->
-      <div v-if="busy" class="agent-float-pending">
+      <div v-if="busy && !hasFirstToken" class="agent-float-pending">
         <Loader2 :size="12" class="agent-spin"/>
-        <span v-if="!messages.length">正在搜索资料并连接模型… {{ pendingSeconds }}s</span>
-        <span v-else>处理中 {{ pendingSeconds }}s</span>
+        <span>{{ pendingLabel }}</span>
       </div>
       <div v-if="toolStatus" class="agent-float-tool">
         <Globe :size="12"/>

@@ -38,11 +38,24 @@ let streamingMessage = null
 
 // 从点发送就开始走秒：搜索与等首 token 都可能很久，不能让用户对着空白猜
 const pendingSeconds = ref(0)
+const pendingPhase = ref('search')
+const hasFirstToken = ref(false)
 let pendingTimer = null
 function startPending() {
   pendingSeconds.value = 0
+  pendingPhase.value = 'search'
+  hasFirstToken.value = false
   clearInterval(pendingTimer)
   pendingTimer = setInterval(() => { pendingSeconds.value += 1 }, 1000)
+}
+// 分阶段说明在等什么，避免「卡住几分钟」时用户只能看到一个转圈
+const pendingLabel = computed(() => {
+  if (hasFirstToken.value) return `生成中 ${pendingSeconds.value}s`
+  if (pendingPhase.value === 'search') return `正在搜索资料并连接模型… ${pendingSeconds.value}s`
+  return `已连接模型，等待响应… ${pendingSeconds.value}s`
+})
+function markFirstToken() {
+  if (!hasFirstToken.value) { hasFirstToken.value = true; pendingPhase.value = 'stream' }
 }
 function stopPending() {
   clearInterval(pendingTimer)
@@ -129,10 +142,12 @@ async function runStream(assistantId, target) {
     await streamMessage(assistantId, {
       signal: controller.signal,
       onDelta(text) {
+        markFirstToken()
         pendingText += text
         if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
       },
       onReason(text) {
+        markFirstToken()
         pendingReason += text
         if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
       },
@@ -204,6 +219,7 @@ async function send(content, search = false, attachments = []) {
     if (sent.searchUnavailable) {
       CdcMessage.info('本次未搜到网页，已按模型知识回答')
     }
+    pendingPhase.value = 'connect'
     messages.value.push({
       id: sent.userMessageId, role: 'user', content, status: 'DONE',
       attachmentsJson: attachments.length ? JSON.stringify(attachments) : null,
@@ -311,10 +327,9 @@ onBeforeUnmount(() => {
             <p>提问、粘贴报错、让它写代码——代码块可以直接复制、下载或运行预览。</p>
           </div>
           <MessageItem v-for="item in messages" :key="item.id" :message="item" @retry="retry" @search="openSearch"/>
-          <div v-if="busy" class="agent-pending">
+          <div v-if="busy && !hasFirstToken" class="agent-pending">
             <Loader2 :size="12" class="agent-spin"/>
-            <span v-if="!messages.length">正在搜索资料并连接模型… {{ pendingSeconds }}s</span>
-            <span v-else>处理中 {{ pendingSeconds }}s</span>
+            <span>{{ pendingLabel }}</span>
           </div>
          </div>
         </div>
