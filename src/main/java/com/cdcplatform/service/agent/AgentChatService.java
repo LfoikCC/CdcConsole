@@ -179,6 +179,13 @@ public class AgentChatService {
 
     private static final int MAX_TOOL_ROUNDS = 3;
 
+    /** CLI 通道用不了工具，先讲清楚，避免模型假装查过或只吐一个 tool_use。 */
+    private static final String CLI_NO_TOOLS = """
+            当前通道不能调用任何工具。遇到需要查询看板、卡片或具体数值的问题，
+            请直接说明需要切换到支持工具调用的模型（系统设置 → 智能体 → 选 API 类型的模型），
+            不要声称已经查询，也不要编造数字。其余问题正常回答。
+            """;
+
     private void generate(long assistantId, long conversationId, List<Message> history,
                           String userContent, Config config,
                           List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources,
@@ -193,6 +200,10 @@ public class AgentChatService {
             try {
                 var messages = prompts.build(history, userContent, sources, contentParts,
                         searchStatus, searchDetail);
+                if (config.isCli()) {
+                    // CLI 通道禁用了工具：不说明白，模型会尝试调用并只输出 tool_use，界面上就是一片空白
+                    messages.add(Map.of("role", "system", "content", CLI_NO_TOOLS));
+                }
                 var specs = tools.specs();
                 var result = client.stream(config, messages, text -> {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
@@ -265,6 +276,12 @@ public class AgentChatService {
                     }, specs);
                 }
 
+                if (buffer.length() == 0 && reasoning.length() == 0) {
+                    // 空回答不要静默存成 DONE：界面上看着就是「卡了半天没反应」
+                    throw new IllegalStateException(config.isCli()
+                            ? "模型没有返回内容。当前通道不支持看板数据查询，需要具体数值请切换到 API 类型的模型。"
+                            : "模型没有返回内容，请重试或更换模型。");
+                }
                 repo.finishMessage(assistantId, buffer.toString(), "DONE", null,
                         result.promptTokens(), result.completionTokens(), result.totalTokens(),
                         reasoning.toString());

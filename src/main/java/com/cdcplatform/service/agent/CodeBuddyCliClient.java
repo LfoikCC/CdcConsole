@@ -106,6 +106,13 @@ public class CodeBuddyCliClient implements AgentModelClient {
         Integer promptTokens = null;
         Integer completionTokens = null;
         Integer totalTokens = null;
+        // 由读线程写入、主线程在进程结束后取出
+        java.util.concurrent.atomic.AtomicReference<Integer> promptTokensHolder =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Integer> completionTokensHolder =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Integer> totalTokensHolder =
+                new java.util.concurrent.atomic.AtomicReference<>();
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.redirectErrorStream(false);
@@ -125,59 +132,77 @@ public class CodeBuddyCliClient implements AgentModelClient {
             errReader.setDaemon(true);
             errReader.start();
 
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.isBlank()) continue;
-                    JsonNode node;
-                    try {
-                        node = json.readTree(line);
-                    } catch (Exception e) {
-                        continue;   // 非 JSON 行（启动日志等）直接跳过
-                    }
-                    String type = node.path("type").asText("");
-                    if ("stream_event".equals(type)) {
-                        readStreamEvent(node.path("event"), content, reasoning, onDelta, onReason);
-                    } else if ("assistant".equals(type)) {
-                        // 兜底：没有增量事件时，用整轮消息补齐
-                        appendFullMessage(node.path("message"), content, reasoning, onDelta, onReason);
-                    } else if ("result".equals(type)) {
-                        // CLI 会把「未登录」这类失败也塞进 result 文本，必须按 is_error / subtype 判定，
-                        // 否则错误信息会被当成回答内容存下来
-                        String subtype = node.path("subtype").asText("");
-                        String resultText = node.path("result").asText("");
-                        boolean failed = node.path("is_error").asBoolean(false) || subtype.startsWith("error");
-                        if (failed) {
-                            // result 文本常为空，优先拿已收集的内容或 stderr 作为诊断依据
-                            String detail = !resultText.isBlank() ? resultText
-                                    : (content.length() > 0 ? content.toString() : stderr.toString());
-                            throw new IllegalStateException(friendlyError(detail, 0));
+            // 读取必须放在独立线程：主线程直接读流会阻塞在 readLine 上，CLI 卡住时超时判断永远走不到
+            java.util.concurrent.atomic.AtomicReference<Exception> readFailure =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Thread outReader = new Thread(() -> {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(running.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (line.isBlank()) continue;
+                        JsonNode node;
+                        try {
+                            node = json.readTree(line);
+                        } catch (Exception e) {
+                            continue;   // 非 JSON 行（启动日志等）直接跳过
                         }
-                        JsonNode usage = node.path("usage");
-                        promptTokens = intOrNull(usage, "input_tokens");
-                        completionTokens = intOrNull(usage, "output_tokens");
-                        if (promptTokens != null || completionTokens != null) {
-                            totalTokens = (promptTokens == null ? 0 : promptTokens)
-                                    + (completionTokens == null ? 0 : completionTokens);
-                        }
-                        if (content.isEmpty()) {
-                            if (isAuthError(resultText)) {
-                                throw new IllegalStateException("CodeBuddy CLI 未登录，请先在终端执行 codebuddy 完成登录");
+                        String type = node.path("type").asText("");
+                        if ("stream_event".equals(type)) {
+                            readStreamEvent(node.path("event"), content, reasoning, onDelta, onReason);
+                        } else if ("assistant".equals(type)) {
+                            // 兜底：没有增量事件时，用整轮消息补齐
+                            appendFullMessage(node.path("message"), content, reasoning, onDelta, onReason);
+                        } else if ("result".equals(type)) {
+                            // CLI 会把「未登录」这类失败也塞进 result 文本，必须按 is_error / subtype 判定，
+                            // 否则错误信息会被当成回答内容存下来
+                            String subtype = node.path("subtype").asText("");
+                            String resultText = node.path("result").asText("");
+                            boolean failed = node.path("is_error").asBoolean(false) || subtype.startsWith("error");
+                            if (failed) {
+                                // result 文本常为空，优先拿已收集的内容或 stderr 作为诊断依据
+                                String detail = !resultText.isBlank() ? resultText
+                                        : (content.length() > 0 ? content.toString() : stderr.toString());
+                                throw new IllegalStateException(friendlyError(detail, 0));
                             }
-                            if (!resultText.isBlank()) {
-                                content.append(resultText);
-                                onDelta.accept(resultText);
+                            JsonNode usage = node.path("usage");
+                            promptTokensHolder.set(intOrNull(usage, "input_tokens"));
+                            completionTokensHolder.set(intOrNull(usage, "output_tokens"));
+                            Integer in = promptTokensHolder.get();
+                            Integer out = completionTokensHolder.get();
+                            if (in != null || out != null) {
+                                totalTokensHolder.set((in == null ? 0 : in) + (out == null ? 0 : out));
+                            }
+                            if (content.isEmpty()) {
+                                if (isAuthError(resultText)) {
+                                    throw new IllegalStateException("CodeBuddy CLI 未登录，请先在终端执行 codebuddy 完成登录");
+                                }
+                                if (!resultText.isBlank()) {
+                                    content.append(resultText);
+                                    onDelta.accept(resultText);
+                                }
                             }
                         }
                     }
+                } catch (Exception e) {
+                    readFailure.set(e);
                 }
-            }
+            });
+            outReader.setDaemon(true);
+            outReader.start();
 
-            if (!process.waitFor(cli.getTimeoutSeconds(), TimeUnit.SECONDS)) {
+            boolean finished = process.waitFor(cli.getTimeoutSeconds(), TimeUnit.SECONDS);
+            if (!finished) {
                 process.destroyForcibly();
-                throw new IllegalStateException("CodeBuddy CLI 超时（" + cli.getTimeoutSeconds() + " 秒）");
+                outReader.join(2000);
+                throw new IllegalStateException("CodeBuddy CLI 超过 " + cli.getTimeoutSeconds()
+                        + " 秒没有返回，已中止。可以重试，或换用 API 类型的模型。");
             }
+            outReader.join(5000);
+            if (readFailure.get() != null) throw readFailure.get();
+            promptTokens = promptTokensHolder.get();
+            completionTokens = completionTokensHolder.get();
+            totalTokens = totalTokensHolder.get();
             String errors = stderr.toString().trim();
             if (process.exitValue() != 0 && content.isEmpty()) {
                 throw new IllegalStateException(friendlyError(errors, process.exitValue()));
