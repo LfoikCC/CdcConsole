@@ -115,6 +115,34 @@ describe('全局智能体浮窗', () => {
     expect(localStorage.getItem('cdc-float-conv-general')).toBe(null)
   })
 
+  it('历史按钮列出同页面的会话并可切换', async () => {
+    setDashboardContext({ dashboardId: 7503, mode: 'view', title: '销售监控' })
+    api.mockImplementation(async path => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path.startsWith('/agent/conversations/by-context')) {
+        return [
+          { id: 101, title: '[FLOAT]销售监控', updatedAt: '2026-12-01T02:00:00Z' },
+          { id: 102, title: '[FLOAT]销售监控', updatedAt: '2026-11-30T02:00:00Z' }
+        ]
+      }
+      if (path === '/agent/conversations/102/messages') {
+        return { messages: [{ id: 9, role: 'user', content: '旧对话内容', status: 'DONE' }] }
+      }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    await wrapper.find('[aria-label="历史会话"]').trigger('click')
+    await flushPromises()
+    const items = wrapper.findAll('.agent-float-history-item')
+    expect(items).toHaveLength(2)
+    expect(items[0].text()).toContain('销售监控')
+    expect(items[0].text()).not.toContain('[FLOAT]')
+    await items[1].trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem('cdc-float-conv-d-7503')).toBe('102')
+    expect(wrapper.text()).toContain('旧对话内容')
+  })
+
   it('新建会话会清掉当前页面的旧会话', async () => {
     setDashboardContext({ dashboardId: 7503, mode: 'view', title: '销售监控' })
     localStorage.setItem('cdc-float-conv-d-7503', '555')

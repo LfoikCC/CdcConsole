@@ -4,7 +4,7 @@
  * 会话存在 localStorage，标题带 [FLOAT] 前缀，不出现在左侧会话树。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bot, Globe, Loader2, Sparkles, SquarePen, X } from 'lucide-vue-next'
+import { Bot, Globe, History, Loader2, Sparkles, SquarePen, X } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../ui/feedback'
 import MessageItem from './MessageItem.vue'
@@ -66,6 +66,60 @@ function storageKey() {
     : 'cdc-float-conv-general'
 }
 
+/** 发给后端的归属标识，和 storageKey 的语义一致但更短。 */
+function contextKey() {
+  return pageContext.dashboardId ? `d-${pageContext.dashboardId}` : 'general'
+}
+
+// 历史会话弹层
+const historyOpen = ref(false)
+const historyList = ref([])
+const historyLoading = ref(false)
+
+function cleanTitle(title) {
+  const text = (title || '').replace(/^\[FLOAT\]/, '').trim()
+  return text || '新对话'
+}
+
+function formatTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = n => String(n).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+async function loadHistory() {
+  historyLoading.value = true
+  try {
+    const list = await api(`/agent/conversations/by-context?key=${encodeURIComponent(contextKey())}`)
+    historyList.value = Array.isArray(list) ? list : []
+  } catch {
+    historyList.value = []
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function toggleHistory() {
+  historyOpen.value = !historyOpen.value
+  if (historyOpen.value) loadHistory()
+}
+
+async function switchConversation(id) {
+  historyOpen.value = false
+  if (busy.value || id === conversationId.value) return
+  stop()
+  conversationId.value = id
+  localStorage.setItem(storageKey(), String(id))
+  messages.value = []
+  error.value = ''
+  toolStatus.value = null
+  await loadMessages()
+  await nextTick()
+  scrollToBottom()
+}
+
 function conversationTitle() {
   if (!pageContext.dashboardId) return '[FLOAT]通用对话'
   const name = (pageContext.title || '').trim()
@@ -75,7 +129,8 @@ function conversationTitle() {
 async function ensureConversation() {
   if (conversationId.value) return conversationId.value
   const created = await api('/agent/conversations', {
-    method: 'POST', body: JSON.stringify({ title: conversationTitle() })
+    method: 'POST',
+    body: JSON.stringify({ title: conversationTitle(), contextKey: contextKey() })
   })
   conversationId.value = created.id
   localStorage.setItem(storageKey(), String(created.id))
@@ -337,9 +392,23 @@ onBeforeUnmount(() => {
   <div v-if="open" ref="panelEl" class="agent-float-panel">
     <div class="agent-float-head" @pointerdown="panelDrag.onPointerDown">
       <div class="agent-float-title"><Bot :size="16"/><span>智能体助手</span></div>
+      <button type="button" class="icon-btn" title="历史会话" aria-label="历史会话"
+              @pointerdown.stop @click="toggleHistory"><History :size="14"/></button>
       <button type="button" class="icon-btn" title="新建会话" aria-label="新建会话"
               @pointerdown.stop @click="newConversation"><SquarePen :size="14"/></button>
       <button type="button" class="icon-btn" aria-label="关闭智能体" @pointerdown.stop @click="close"><X :size="15"/></button>
+    </div>
+    <div v-if="historyOpen" class="agent-float-history-mask" @click="historyOpen=false"/>
+    <div v-if="historyOpen" class="agent-float-history">
+      <div class="agent-float-history-head">历史会话</div>
+      <div v-if="historyLoading" class="agent-float-history-empty">加载中…</div>
+      <div v-else-if="!historyList.length" class="agent-float-history-empty">还没有历史会话</div>
+      <button v-for="item in historyList" :key="item.id" type="button"
+              class="agent-float-history-item" :class="{ active: item.id === conversationId }"
+              @click="switchConversation(item.id)">
+        <span class="agent-float-history-title">{{ cleanTitle(item.title) }}</span>
+        <span class="agent-float-history-time">{{ formatTime(item.updatedAt) }}</span>
+      </button>
     </div>
     <div class="agent-float-context">
       <template v-if="hasContext">

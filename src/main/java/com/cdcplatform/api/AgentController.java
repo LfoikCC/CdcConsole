@@ -108,14 +108,24 @@ public class AgentController {
         return new PageResult<>(items, total, safePage, safeSize, totalPages);
     }
 
+    /** 浮窗历史：某个页面上下文（d-<看板ID> / general）下的会话，最近的在前面。 */
+    @GetMapping("/conversations/by-context")
+    List<Conversation> conversationsByContext(@RequestParam String key, Authentication authentication) {
+        String contextKey = key == null ? "" : key.strip();
+        if (contextKey.isEmpty() || contextKey.length() > 120) return List.of();
+        return repo.conversationsByContext(userId(authentication), contextKey, 30);
+    }
+
     @PostMapping("/conversations")
     ResponseEntity<Conversation> create(@RequestBody(required = false) Map<String, String> body,
                                         Authentication authentication) {
         String title = body == null || body.get("title") == null || body.get("title").isBlank()
                 ? "新对话" : body.get("title").strip();
         Long folderId = body == null || body.get("folderId") == null ? null : Long.valueOf(body.get("folderId"));
+        String contextKey = body == null || body.get("contextKey") == null || body.get("contextKey").isBlank()
+                ? null : body.get("contextKey").strip();
         long id = repo.nextId();
-        repo.createConversation(id, userId(authentication), title, folderId);
+        repo.createConversation(id, userId(authentication), title, folderId, contextKey);
         return ResponseEntity.status(HttpStatus.CREATED).body(repo.conversation(id, userId(authentication)).orElseThrow());
     }
 

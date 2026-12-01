@@ -2,7 +2,7 @@
 /** 智能体应用：左侧历史对话，右侧流式对话。 */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, Bot, Plus, Settings2 } from 'lucide-vue-next'
+import { ArrowDown, Bot, Settings2 } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../../components/ui/feedback'
 import MessageItem from '../../components/agent/MessageItem.vue'
@@ -68,11 +68,6 @@ async function loadMessages(id) {
     await nextTick()
     scrollEl.value && (scrollEl.value.scrollTop = scrollEl.value.scrollHeight)
   }
-}
-
-async function newChat() {
-  try { await createConversation() }
-  catch (e) { CdcMessage.error(e.message) }
 }
 
 function openSearch(payload) {
@@ -263,16 +258,14 @@ onBeforeUnmount(() => {
       <div class="agent-topbar-title">
         <Bot :size="17"/>
         <strong>智能体对话</strong>
-        <span v-if="modelName" class="agent-model-tag">{{ modelName }}</span>
+        <span v-if="modelName" class="agent-model-tag">
+          <i v-if="configured" class="agent-ready-dot"/>{{ modelName }}
+        </span>
       </div>
       <div class="agent-topbar-actions">
-        <button type="button" class="btn btn-ghost btn-sm" @click="newChat">
-          <Plus :size="13"/>新建对话
-        </button>
         <RouterLink v-if="!configured" to="/settings" class="btn btn-ghost btn-sm" title="去系统设置配置模型">
           <Settings2 :size="13"/>配置模型
         </RouterLink>
-        <span v-else class="agent-ready"><i class="agent-ready-dot"/>已就绪</span>
       </div>
     </div>
 

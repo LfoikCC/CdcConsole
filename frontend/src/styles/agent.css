@@ -11,6 +11,7 @@
 .agent-topbar-title { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .agent-topbar-title svg { color: var(--primary); }
 .agent-model-tag {
+  display: inline-flex; align-items: center; gap: 6px;
   padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
   color: var(--muted-fg); font: 11px var(--mono);
 }
@@ -83,8 +84,7 @@
 .agent-user-attachments img { display: block; max-width: 160px; max-height: 120px; border-radius: 10px; object-fit: cover; }
 .agent-user-file { display: inline-block; max-width: 220px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); font-size: 12px; text-decoration: none; word-break: break-all; }
 .agent-user-file:hover { color: var(--primary); border-color: var(--primary); }
-.agent-cursor { display: inline-block; width: 7px; height: 14px; margin-left: 3px; vertical-align: -2px; background: var(--primary); animation: agent-blink 1s steps(2) infinite; }
-@keyframes agent-blink { 50% { opacity: 0; } }
+.agent-cursor { display: none; }
 .agent-message-error { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--danger); font-size: 11.5px; }
 .agent-message-stopped { margin-top: 6px; font-size: 11.5px; color: var(--muted-fg); }
 
@@ -141,7 +141,7 @@
 .agent-composer .btn, .agent-composer .cdc-button { border-radius: 999px; }
 .agent-composer.is-disabled { opacity: .65; }
 .agent-composer-input { display: block; width: 100%; min-height: 62px; max-height: 180px; padding: 4px 6px; border: 0; outline: 0; resize: none; overflow-y: auto; background: transparent; color: var(--fg); font-size: 13px; line-height: 1.6; }
-.agent-composer-foot { display: flex; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border-subtle); }
+.agent-composer-foot { display: flex; align-items: center; gap: 8px; padding-top: 6px; }
 .agent-composer-hint { flex: 1; font-size: 11px; color: var(--muted-fg); }
 .agent-file-input { display: none; }
 .agent-attach-btn {
@@ -258,6 +258,26 @@
 }
 .agent-float-panel.is-dragging { cursor: grabbing; opacity: .96; }
 .agent-float-panel.is-dragging * { cursor: grabbing !important; }
+/* 历史会话弹层：挂在标题栏下方，点空白处收起 */
+.agent-float-history-mask { position: absolute; inset: 0; z-index: 5; }
+.agent-float-history {
+  position: absolute; z-index: 6; top: 44px; left: 8px; right: 8px;
+  max-height: 320px; overflow-y: auto; padding: 6px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--card); box-shadow: var(--shadow-popover);
+}
+.agent-float-history-head { padding: 4px 8px 6px; font-size: 11px; color: var(--muted-fg); }
+.agent-float-history-empty { padding: 16px 8px; text-align: center; font-size: 11.5px; color: var(--muted-fg); }
+.agent-float-history-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 7px 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--fg); font-size: 12px;
+  text-align: left; cursor: pointer;
+}
+.agent-float-history-item:hover { background: var(--muted); }
+.agent-float-history-item.active { background: var(--muted); color: var(--primary); }
+.agent-float-history-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-float-history-time { flex: 0 0 auto; font-size: 10.5px; color: var(--muted-fg); }
 .agent-float-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; flex: 1; }
 .agent-float-title svg { color: var(--primary); }
 .agent-float-context {

@@ -62,11 +62,26 @@ public class AgentRepository {
     }
 
     public void createConversation(long id, long ownerId, String title, Long folderId) {
+        createConversation(id, ownerId, title, folderId, null);
+    }
+
+    /** contextKey 用于浮窗按页面归集历史会话；普通对话传 null。 */
+    public void createConversation(long id, long ownerId, String title, Long folderId, String contextKey) {
         jdbc.sql("""
-                INSERT INTO agent_conversation(id, owner_id, title, message_count, folder_id)
-                VALUES (:id, :owner, :title, 0, :folder)
+                INSERT INTO agent_conversation(id, owner_id, title, message_count, folder_id, context_key)
+                VALUES (:id, :owner, :title, 0, :folder, :context)
                 """).param("id", id).param("owner", ownerId).param("title", title)
-                .param("folder", folderId).update();
+                .param("folder", folderId).param("context", contextKey).update();
+    }
+
+    /** 某个页面上下文下的会话，最近的在前。 */
+    public List<Conversation> conversationsByContext(long ownerId, String contextKey, int limit) {
+        return jdbc.sql("""
+                SELECT * FROM agent_conversation
+                WHERE owner_id = :owner AND context_key = :context
+                ORDER BY updated_at DESC, id DESC LIMIT :limit
+                """).param("owner", ownerId).param("context", contextKey).param("limit", limit)
+                .query((rs, n) -> readConversation(rs)).list();
     }
 
     public void renameConversation(long id, long ownerId, String title) {

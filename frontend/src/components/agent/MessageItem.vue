@@ -77,7 +77,6 @@ const elapsed = computed(() => {
                 @click="emit('search', searchPayload)">
           <Globe :size="12"/>搜索了 {{ searchPayload.results.length }} 个网页
         </button>
-        <div v-if="message.status === 'STREAMING'" class="agent-cursor" aria-label="生成中"/>
         <div v-if="message.status === 'FAILED'" class="agent-message-error">
           <AlertCircle :size="12"/>
           <span>{{ message.errorMessage || '生成失败' }}</span>
