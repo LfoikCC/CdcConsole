@@ -11,6 +11,10 @@ logs/
 # 本地验证截图
 frontend/shots/
 
+# 浏览器实测的临时 profile / 脚本（别被 git add -A 收进去）
+.tmp-*/
+.tmp-*.mjs
+
 # 系统文件
 .DS_Store
 Thumbs.db
