@@ -200,6 +200,13 @@ public class OpenAiCompatibleClient {
     private static String clean(String text, String key) {
         String value = text == null ? "" : text.replace("\r", " ").replace("\n", " ");
         if (key != null && !key.isBlank()) value = value.replace(key, "***");
-        return value.length() > 500 ? value.substring(0, 500) + "…" : value;
+        // 网关错误体是 {"error":{"message":"…","type":"…","code":"…"}}：
+        // 只取 message，别把整段 JSON 和充值链接甩给用户。
+        try {
+            JsonNode node = new ObjectMapper().readTree(value);
+            JsonNode error = node == null ? null : node.path("error");
+            if (error != null && error.hasNonNull("message")) value = error.get("message").asText();
+        } catch (Exception ignored) { /* 非 JSON 错误体就原样显示 */ }
+        return value.length() > 300 ? value.substring(0, 300) + "…" : value;
     }
 }

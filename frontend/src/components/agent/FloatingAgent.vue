@@ -418,26 +418,27 @@ onBeforeUnmount(() => {
       <template v-else><Sparkles :size="13"/><span>随时提问，回答由 AI 生成</span></template>
     </div>
     <div ref="listEl" class="agent-float-messages">
-      <div v-if="!messages.length" class="agent-float-empty">
+      <!-- 欢迎语只在「空闲且无历史」时出现：一旦发送，立刻让位给进度提示 -->
+      <div v-if="!messages.length && !busy && !error" class="agent-float-empty">
         <Sparkles :size="22"/>
         <p>有什么可以帮你？</p>
         <div class="agent-float-suggestions">
           <button v-for="text in suggestions" :key="text" type="button" @click="send(text)">{{ text }}</button>
         </div>
       </div>
-      <template v-else>
-        <MessageItem v-for="item in messages" :key="item.id" :message="item"/>
-        <div v-if="toolStatus" class="agent-float-tool">
-          <Globe :size="12"/>
-          <span v-if="toolStatus.status === 'start'">正在{{ toolStatus.name === 'query_card_data' ? '查询卡片数据' : '获取看板信息' }}…</span>
-          <span v-else>已取回 {{ toolStatus.rowCount || 0 }} 行数据</span>
-        </div>
-        <div v-if="busy" class="agent-float-pending">
-          <Loader2 :size="12" class="agent-spin"/>
-          <span>处理中 {{ pendingSeconds }}s</span>
-        </div>
-        <div v-if="error" class="agent-float-error">{{ error }}</div>
-      </template>
+      <MessageItem v-for="item in messages" :key="item.id" :message="item"/>
+      <!-- 进度与错误独立于 messages：搜索/等 POST 返回时还没有消息，也必须看得见 -->
+      <div v-if="busy" class="agent-float-pending">
+        <Loader2 :size="12" class="agent-spin"/>
+        <span v-if="!messages.length">正在搜索资料并连接模型… {{ pendingSeconds }}s</span>
+        <span v-else>处理中 {{ pendingSeconds }}s</span>
+      </div>
+      <div v-if="toolStatus" class="agent-float-tool">
+        <Globe :size="12"/>
+        <span v-if="toolStatus.status === 'start'">正在{{ toolStatus.name === 'query_card_data' ? '查询卡片数据' : '获取看板信息' }}…</span>
+        <span v-else>已取回 {{ toolStatus.rowCount || 0 }} 行数据</span>
+      </div>
+      <div v-if="error" class="agent-float-error">{{ error }}</div>
     </div>
     <Composer :busy="busy" :disabled="!configured" :model="modelName" :search-configured="true"
               @send="send" @stop="stop"/>

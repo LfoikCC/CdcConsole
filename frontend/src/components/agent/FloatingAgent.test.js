@@ -71,6 +71,45 @@ describe('全局智能体浮窗', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
+  it('POST 还没返回、没有消息时也显示进度，而不是空白欢迎语', async () => {
+    let resolvePost
+    api.mockImplementation(async (path, options) => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations' && options?.method === 'POST') return { id: 88 }
+      if (path === '/agent/conversations/88/messages' && options?.method === 'POST') {
+        return new Promise(resolve => { resolvePost = resolve })
+      }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('palantir 本体论')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.agent-float-empty').exists()).toBe(false)
+    expect(wrapper.find('.agent-float-pending').text()).toContain('正在搜索资料并连接模型')
+    resolvePost?.({ userMessageId: 1, assistantId: 2 })
+  })
+
+  it('错误消息在没有会话内容时也能看见', async () => {
+    api.mockImplementation(async (path, options) => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations' && options?.method === 'POST') return { id: 88 }
+      if (path === '/agent/conversations/88/messages' && options?.method === 'POST') {
+        const error = new Error('模型服务返回 503：The service is busy right now.')
+        throw error
+      }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('palantir 本体论')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.agent-float-error').exists()).toBe(true)
+    expect(wrapper.find('.agent-float-error').text()).toContain('503')
+  })
+
   it('本地记的会话已失效时自动重建再发一次', async () => {
     localStorage.setItem('cdc-float-conv-general', '999')
     let created = 0
