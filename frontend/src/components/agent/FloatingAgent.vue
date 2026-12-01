@@ -4,9 +4,9 @@
  * 会话存在 localStorage，标题带 [FLOAT] 前缀，不出现在左侧会话树。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bot, Globe, History, Loader2, Sparkles, SquarePen, X } from 'lucide-vue-next'
+import { Bot, Globe, History, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Share2, Sparkles, SquarePen, Trash2, X } from 'lucide-vue-next'
 import { api } from '../../api'
-import { CdcMessage } from '../ui/feedback'
+import { CdcMessage, CdcMessageBox } from '../ui/feedback'
 import MessageItem from './MessageItem.vue'
 import Composer from './Composer.vue'
 import { streamMessage } from '../../agent/stream'
@@ -75,6 +75,122 @@ function contextKey() {
 const historyOpen = ref(false)
 const historyList = ref([])
 const historyLoading = ref(false)
+const menuForId = ref(null)
+const menuPos = ref({ left: 0, top: 0 })
+const menuItem = computed(() => sortedHistory.value.find(x => x.id === menuForId.value) || null)
+const renamingId = ref(null)
+const renameText = ref('')
+const PIN_KEY = 'cdc-float-pins'
+const pinnedIds = ref(readPins())
+
+function readPins() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PIN_KEY) || '[]')
+    return Array.isArray(raw) ? raw : []
+  } catch { return [] }
+}
+
+function savePins() {
+  try { localStorage.setItem(PIN_KEY, JSON.stringify(pinnedIds.value)) } catch { /* 存不了不影响本次 */ }
+}
+
+/** 置顶的排前面，其余按更新时间倒序。 */
+const sortedHistory = computed(() => {
+  const pins = new Set(pinnedIds.value)
+  return [...historyList.value].sort((a, b) => {
+    const pa = pins.has(a.id) ? 1 : 0
+    const pb = pins.has(b.id) ? 1 : 0
+    if (pa !== pb) return pb - pa
+    return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0)
+  })
+})
+
+function isPinned(id) { return pinnedIds.value.includes(id) }
+
+function toggleMenu(id, event) {
+  if (menuForId.value === id) { menuForId.value = null; return }
+  const rect = event?.currentTarget?.getBoundingClientRect()
+  if (rect) {
+    // 菜单用 fixed 定位挂在列表外，否则会被列表的 overflow 裁掉
+    const width = 136
+    const left = Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width))
+    const top = Math.min(window.innerHeight - 180, rect.bottom + 4)
+    menuPos.value = { left, top }
+  }
+  menuForId.value = id
+  renamingId.value = null
+}
+
+/** 点菜单和「…」以外的地方收起菜单。 */
+function onDocClick(event) {
+  if (event.target.closest?.('.agent-float-history-menu')) return
+  if (event.target.closest?.('.agent-float-history-more')) return
+  menuForId.value = null
+}
+
+watch(menuForId, value => {
+  if (value) document.addEventListener('click', onDocClick)
+  else document.removeEventListener('click', onDocClick)
+})
+
+function startRename(item) {
+  menuForId.value = null
+  renamingId.value = item.id
+  renameText.value = cleanTitle(item.title)
+}
+
+async function commitRename(item) {
+  const title = renameText.value.trim()
+  renamingId.value = null
+  if (!title || title === cleanTitle(item.title)) return
+  try {
+    await api(`/agent/conversations/${item.id}`, {
+      method: 'PATCH', body: JSON.stringify({ title: `[FLOAT]${title}` })
+    })
+    item.title = `[FLOAT]${title}`
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+function togglePin(id) {
+  menuForId.value = null
+  pinnedIds.value = isPinned(id)
+    ? pinnedIds.value.filter(x => x !== id)
+    : [...pinnedIds.value, id]
+  savePins()
+}
+
+async function shareConversation(item) {
+  menuForId.value = null
+  const link = `${location.origin}/agent/chat?c=${item.id}`
+  try {
+    await navigator.clipboard.writeText(link)
+    CdcMessage.success('会话链接已复制')
+  } catch {
+    CdcMessage.info(link)
+  }
+}
+
+async function removeConversation(item) {
+  menuForId.value = null
+  try {
+    await CdcMessageBox.confirm({
+      title: '删除会话', message: `确定删除「${cleanTitle(item.title)}」？删除后无法恢复。`, danger: true
+    })
+  } catch { return }
+  try {
+    await api(`/agent/conversations/${item.id}`, { method: 'DELETE' })
+    historyList.value = historyList.value.filter(x => x.id !== item.id)
+    if (item.id === conversationId.value) {
+      conversationId.value = null
+      messages.value = []
+      localStorage.removeItem(storageKey())
+    }
+  } catch (e) {
+    error.value = e.message
+  }
+}
 
 function cleanTitle(title) {
   const text = (title || '').replace(/^\[FLOAT\]/, '').trim()
@@ -103,6 +219,7 @@ async function loadHistory() {
 
 function toggleHistory() {
   historyOpen.value = !historyOpen.value
+  menuForId.value = null
   if (historyOpen.value) loadHistory()
 }
 
@@ -384,6 +501,7 @@ onBeforeUnmount(() => {
   alive = false
   stop()
   if (flushTimer) clearTimeout(flushTimer)
+  document.removeEventListener('click', onDocClick)
 })
 </script>
 
@@ -401,14 +519,34 @@ onBeforeUnmount(() => {
     <div v-if="historyOpen" class="agent-float-history-mask" @click="historyOpen=false"/>
     <div v-if="historyOpen" class="agent-float-history">
       <div class="agent-float-history-head">历史会话</div>
+      <div class="agent-float-history-list">
       <div v-if="historyLoading" class="agent-float-history-empty">加载中…</div>
-      <div v-else-if="!historyList.length" class="agent-float-history-empty">还没有历史会话</div>
-      <button v-for="item in historyList" :key="item.id" type="button"
-              class="agent-float-history-item" :class="{ active: item.id === conversationId }"
-              @click="switchConversation(item.id)">
-        <span class="agent-float-history-title">{{ cleanTitle(item.title) }}</span>
-        <span class="agent-float-history-time">{{ formatTime(item.updatedAt) }}</span>
-      </button>
+      <div v-else-if="!sortedHistory.length" class="agent-float-history-empty">还没有历史会话</div>
+      <div v-for="item in sortedHistory" :key="item.id" class="agent-float-history-row">
+        <input v-if="renamingId === item.id" v-model="renameText" class="agent-float-history-rename"
+               @keydown.enter="commitRename(item)" @keydown.esc="renamingId=null" @blur="commitRename(item)"/>
+        <template v-else>
+          <button type="button" class="agent-float-history-item" :class="{ active: item.id === conversationId }"
+                  @click="switchConversation(item.id)">
+            <Pin v-if="isPinned(item.id)" :size="11" class="agent-float-history-pin"/>
+            <span class="agent-float-history-title">{{ cleanTitle(item.title) }}</span>
+            <span class="agent-float-history-time">{{ formatTime(item.updatedAt) }}</span>
+          </button>
+          <button type="button" class="agent-float-history-more" aria-label="会话操作"
+                  @click.stop="toggleMenu(item.id, $event)"><MoreHorizontal :size="14"/></button>
+        </template>
+      </div>
+      </div>
+      <div v-if="menuItem" class="agent-float-history-menu"
+           :style="{ left: menuPos.left + 'px', top: menuPos.top + 'px' }">
+        <button type="button" @click.stop="startRename(menuItem)"><Pencil :size="13"/>重命名</button>
+        <button type="button" @click.stop="togglePin(menuItem.id)">
+          <component :is="isPinned(menuItem.id) ? PinOff : Pin" :size="13"/>
+          {{ isPinned(menuItem.id) ? '取消置顶' : '置顶' }}
+        </button>
+        <button type="button" @click.stop="shareConversation(menuItem)"><Share2 :size="13"/>分享</button>
+        <button type="button" class="danger" @click.stop="removeConversation(menuItem)"><Trash2 :size="13"/>删除</button>
+      </div>
     </div>
     <div class="agent-float-context">
       <template v-if="hasContext">

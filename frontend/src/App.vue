@@ -64,6 +64,13 @@ const groups=computed(()=>appKey.value==='dev'
     ])
 const active=computed(()=>route.path.startsWith('/dev/flows')?'/dev/flows':route.path.startsWith('/bi/dashboards')?'/bi/dashboards':route.path.startsWith('/prep/datasets')?'/prep/datasets':route.path.startsWith('/agent')?'/agent/chat':route.path.startsWith('/tasks')?'/tasks':route.path)
 const title=computed(()=>route.meta.title||(route.path.endsWith('/edit')?'编辑同步任务':route.path==='/tasks/new'?'新建同步任务':groups.value.flatMap(g=>g.items).find(i=>i.to===active.value)?.label||'Fluxa'))
+// 智能体页把模型名提到全局顶栏，页面内不再重复一条
+const agentModel=ref('')
+const agentConfigured=ref(false)
+async function loadAgentStatus(){
+  try{const s=await api('/agent/status');agentModel.value=s?.model||'';agentConfigured.value=!!s?.configured}
+  catch{/* 未登录或接口不可用时顶栏不显示模型名 */}
+}
 watch(()=>route.fullPath,()=>{drawer.value=false;scheduleCounts()})
 /**
  * 侧栏的三个数字（同步任务 / 告警中心 / 数据账户）都在这里取。
@@ -89,8 +96,8 @@ function expired(){clearIdentity();if(route.path!=='/login')router.replace({path
 async function signOut(){try{await logout()}catch(e){CdcMessage.error(e.message)}finally{router.replace('/login')}}
 async function changePassword(){if(password.password!==password.confirmation){CdcMessage.error('两次新密码不一致');return}busy.value=true;try{await api('/auth/password',{method:'PUT',body:JSON.stringify(password)});CdcMessage.success('密码已修改，请重新登录');expired()}catch(e){CdcMessage.error(e.message)}finally{busy.value=false}}
 watch(()=>identity.user,async user=>{if(user){store.connectRuntime();await Promise.allSettled([store.loadConnections(),counts()])}else clear()},{immediate:true})
-onMounted(()=>{window.addEventListener('cdc-session-expired',expired);window.addEventListener('cdc-clear-session',clear);window.addEventListener('cdc-runtime-change',scheduleCounts);window.addEventListener('cdc-counts-change',scheduleCounts)})
-onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.removeEventListener('cdc-session-expired',expired);window.removeEventListener('cdc-clear-session',clear);window.removeEventListener('cdc-runtime-change',scheduleCounts);window.removeEventListener('cdc-counts-change',scheduleCounts)})
+onMounted(()=>{window.addEventListener('cdc-session-expired',expired);window.addEventListener('cdc-clear-session',clear);window.addEventListener('cdc-runtime-change',scheduleCounts);window.addEventListener('cdc-counts-change',scheduleCounts);window.addEventListener('cdc-agent-status-change',loadAgentStatus);loadAgentStatus()})
+onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.removeEventListener('cdc-session-expired',expired);window.removeEventListener('cdc-clear-session',clear);window.removeEventListener('cdc-runtime-change',scheduleCounts);window.removeEventListener('cdc-counts-change',scheduleCounts);window.removeEventListener('cdc-agent-status-change',loadAgentStatus)})
 </script>
 <template>
   <RouterView v-if="route.path==='/login'"/>
@@ -101,7 +108,7 @@ onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.remo
       <nav class="sb-nav" aria-label="主导航"><div v-for="group in groups" :key="group.title"><div class="nav-group">{{group.title}}</div><template v-for="item in group.items" :key="item.to"><RouterLink :to="item.to" class="nav-item" :class="{active:active===item.to}"><component :is="item.icon" :size="15"/><span>{{item.label}}</span><span v-if="item.count!=null" class="nav-badge" :class="{danger:item.danger&&item.count}">{{item.count}}</span></RouterLink><DatasetFolderTree v-if="item.to==='/prep/datasets'"/></template><FlowFolderTree v-if="group.title==='数据开发'"/><BiFolderTree v-if="group.title==='数据分析'"/><AgentConversationTree v-if="group.title==='智能体'"/></div></nav>
       <div class="sb-foot"><span class="svc" :class="{disconnected:!store.connected}"><i class="svc-dot"/>{{store.connected?'服务已连接':'服务未连接'}}</span><button class="icon-btn" title="刷新" aria-label="刷新" @click="refresh"><RefreshCw :size="13"/></button></div>
     </aside>
-    <div class="main"><header class="app-toolbar"><button v-if="!immersive" class="icon-btn mobile-only" aria-label="打开导航" @click="drawer=true"><Menu :size="16"/></button><button v-if="collapsed" class="icon-btn desktop-only" title="显示菜单" aria-label="显示菜单" @click="toggleSidebar"><PanelLeftOpen :size="15"/></button><span class="tb-title">{{title}}</span><div class="tb-actions"><button class="icon-btn" title="切换主题" aria-label="切换主题" @click="toggleTheme"><SunMoon :size="15"/></button><AppSwitcher @profile="profile=true" @password="openPassword" @signout="signOut"/></div></header>
+    <div class="main"><header class="app-toolbar"><button v-if="!immersive" class="icon-btn mobile-only" aria-label="打开导航" @click="drawer=true"><Menu :size="16"/></button><button v-if="collapsed" class="icon-btn desktop-only" title="显示菜单" aria-label="显示菜单" @click="toggleSidebar"><PanelLeftOpen :size="15"/></button><span class="tb-title">{{appKey==='agent'?'AI 会话':title}}</span><span v-if="appKey==='agent'&&agentModel" class="tb-agent-model"><i class="tb-agent-dot" :class="{off:!agentConfigured}"/>{{agentModel}}</span><RouterLink v-if="appKey==='agent'&&!agentConfigured" to="/settings" class="tb-agent-link">配置模型</RouterLink><div class="tb-actions"><button class="icon-btn" title="切换主题" aria-label="切换主题" @click="toggleTheme"><SunMoon :size="15"/></button><AppSwitcher @profile="profile=true" @password="openPassword" @signout="signOut"/></div></header>
       <main class="content" id="main-content"><RouterView :key="route.path"/></main>
     </div>
   </div>

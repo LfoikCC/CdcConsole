@@ -79,10 +79,15 @@ beforeEach(() => {
 })
 
 describe('AgentChatView', () => {
-  it('空会话给出引导文案', async () => {
+  it('空会话给出引导文案，模型名交给全局顶栏展示', async () => {
+    const spy = vi.fn()
+    window.addEventListener('cdc-agent-status-change', spy)
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('开始一段对话')
-    expect(wrapper.text()).toContain('test-model')
+    // 页面内不再重复模型名，改为通知顶栏刷新
+    expect(wrapper.text()).not.toContain('test-model')
+    expect(spy).toHaveBeenCalled()
+    window.removeEventListener('cdc-agent-status-change', spy)
   })
 
   it('发送消息后流式追加内容', async () => {

@@ -2,7 +2,7 @@
 /** 智能体应用：左侧历史对话，右侧流式对话。 */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, Bot, Settings2 } from 'lucide-vue-next'
+import { ArrowDown, Bot } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../../components/ui/feedback'
 import MessageItem from '../../components/agent/MessageItem.vue'
@@ -42,6 +42,8 @@ async function loadStatus() {
     configured.value = !!body.configured
     searchConfigured.value = !!body.searchConfigured
     modelName.value = body.model || ''
+    // 顶栏的模型名跟着这里刷新，避免改完模型顶栏还是旧的
+    window.dispatchEvent(new Event('cdc-agent-status-change'))
   } catch (e) { error.value = e.message }
 }
 
@@ -254,21 +256,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="agent-page">
-    <div class="agent-topbar">
-      <div class="agent-topbar-title">
-        <Bot :size="17"/>
-        <strong>智能体对话</strong>
-        <span v-if="modelName" class="agent-model-tag">
-          <i v-if="configured" class="agent-ready-dot"/>{{ modelName }}
-        </span>
-      </div>
-      <div class="agent-topbar-actions">
-        <RouterLink v-if="!configured" to="/settings" class="btn btn-ghost btn-sm" title="去系统设置配置模型">
-          <Settings2 :size="13"/>配置模型
-        </RouterLink>
-      </div>
-    </div>
-
+    <!-- 标题与模型名统一由全局顶栏展示，这里不再重复一条 -->
     <div v-if="!configured" class="agent-notice">
       智能体模型尚未配置，管理员可在「系统设置 → 智能体」中填写 OpenAI 兼容的服务地址、密钥与模型。
     </div>
