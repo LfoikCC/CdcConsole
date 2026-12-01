@@ -55,6 +55,13 @@ async function ensureConversation() {
   return created.id
 }
 
+/** 本地记的会话在服务端已不存在（清理数据、换账号等）：丢掉 ID，下次发送自动新建。 */
+function resetConversation() {
+  conversationId.value = null
+  messages.value = []
+  localStorage.removeItem(STORAGE_KEY)
+}
+
 async function loadStatus() {
   try {
     const body = await api('/agent/status')
@@ -68,7 +75,10 @@ async function loadMessages() {
   try {
     const body = await api(`/agent/conversations/${conversationId.value}/messages`)
     messages.value = body.messages || []
-  } catch { /* 浮窗不因历史加载失败而不可用 */ }
+  } catch (e) {
+    // 历史读不到多半是会话已被删：清掉本地 ID，避免之后每次发送都 404
+    if (e.status === 404) resetConversation()
+  }
 }
 
 function flushDelta() {
@@ -134,22 +144,35 @@ async function runStream(id, target) {
   }
 }
 
+function postMessage(conversationIdValue, content, search, attachments) {
+  return api(`/agent/conversations/${conversationIdValue}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({
+      content, search, attachments,
+      context: hasContext.value
+        ? { dashboardId: pageContext.dashboardId, mode: pageContext.mode }
+        : null
+    })
+  })
+}
+
 async function send(content, search = false, attachments = []) {
   if (busy.value || !configured.value) return
   busy.value = true
   error.value = ''
   toolStatus.value = null
   try {
-    const id = await ensureConversation()
-    const sent = await api(`/agent/conversations/${id}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({
-        content, search, attachments,
-        context: hasContext.value
-          ? { dashboardId: pageContext.dashboardId, mode: pageContext.mode }
-          : null
-      })
-    })
+    let id = await ensureConversation()
+    let sent
+    try {
+      sent = await postMessage(id, content, search, attachments)
+    } catch (e) {
+      // 本地记的会话在服务端没了（数据被清理、换了账号）：重建一个再发一次
+      if (e.status !== 404) throw e
+      resetConversation()
+      id = await ensureConversation()
+      sent = await postMessage(id, content, search, attachments)
+    }
     messages.value.push({ id: sent.userMessageId, role: 'user', content, status: 'DONE', createdAt: new Date().toISOString() })
     const assistant = { id: sent.assistantId, role: 'assistant', content: '', status: 'STREAMING', createdAt: new Date().toISOString() }
     messages.value.push(assistant)

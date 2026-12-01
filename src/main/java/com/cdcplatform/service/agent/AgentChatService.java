@@ -6,7 +6,9 @@ import com.cdcplatform.model.agent.AgentModels.Message;
 import com.cdcplatform.repository.AgentRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PostConstruct;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -267,8 +269,9 @@ public class AgentChatService {
     }
 
     public Conversation requireConversation(long id, long ownerId) {
+        // 资源不存在用 404：前端据此判断「本地记的会话已被删」，自动重建而不是弹错误
         return repo.conversation(id, ownerId)
-                .orElseThrow(() -> new IllegalArgumentException("会话不存在或不属于当前用户"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在或不属于当前用户"));
     }
 
     public Message requireMessage(long id, long ownerId) {

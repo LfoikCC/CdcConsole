@@ -70,4 +70,35 @@ describe('全局智能体浮窗', () => {
     await wrapper.find('[aria-label="关闭智能体"]').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
+
+  it('本地记的会话已失效时自动重建再发一次', async () => {
+    localStorage.setItem('cdc-floating-conversation-id', '999')
+    let created = 0
+    api.mockImplementation(async (path, options) => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations/999/messages') {
+        const error = new Error('会话不存在或不属于当前用户')
+        error.status = 404
+        throw error
+      }
+      if (path === '/agent/conversations' && options?.method === 'POST') {
+        created += 1
+        return { id: 777 }
+      }
+      if (path === '/agent/conversations/777/messages' && options?.method === 'POST') {
+        return { userMessageId: 11, assistantId: 12 }
+      }
+      if (path === '/agent/conversations/777/messages') return { messages: [] }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('汇总一下')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+    expect(created).toBe(1)
+    expect(localStorage.getItem('cdc-floating-conversation-id')).toBe('777')
+    expect(api.mock.calls.some(([path, options]) =>
+      path === '/agent/conversations/777/messages' && options?.method === 'POST')).toBe(true)
+  })
 })

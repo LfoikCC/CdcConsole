@@ -55,8 +55,15 @@ async function loadMessages(id) {
   try {
     const body = await api(`/agent/conversations/${id}/messages`)
     messages.value = body.messages || []
-  } catch (e) { error.value = e.message }
-  finally {
+  } catch (e) {
+    if (e.status === 404) {
+      // 地址栏里的会话已不存在：退回「新对话」，不要弹一句看不懂的错误
+      messages.value = []
+      router.replace({ path: '/agent/chat' })
+    } else {
+      error.value = e.message
+    }
+  } finally {
     messageLoading.value = false
     await nextTick()
     scrollEl.value && (scrollEl.value.scrollTop = scrollEl.value.scrollHeight)
@@ -64,13 +71,8 @@ async function loadMessages(id) {
 }
 
 async function newChat() {
-  try {
-    const created = await api('/agent/conversations', {
-      method: 'POST', body: JSON.stringify({ title: '新对话' })
-    })
-    window.dispatchEvent(new Event('cdc-agent-chat-change'))
-    router.replace({ path: '/agent/chat', query: { c: String(created.id) } })
-  } catch (e) { CdcMessage.error(e.message) }
+  try { await createConversation() }
+  catch (e) { CdcMessage.error(e.message) }
 }
 
 function openSearch(payload) {
@@ -150,24 +152,40 @@ async function runStream(assistantId, target) {
   }
 }
 
+/** 新建会话并把地址栏切过去，返回新 ID。 */
+async function createConversation() {
+  const created = await api('/agent/conversations', {
+    method: 'POST', body: JSON.stringify({ title: '新对话' })
+  })
+  activeConversationId = created.id
+  window.dispatchEvent(new Event('cdc-agent-chat-change'))
+  router.replace({ path: '/agent/chat', query: { c: String(created.id) } })
+  return created.id
+}
+
 async function send(content, search = false, attachments = []) {
   if (busy.value) return
   try {
     let conversationId = currentId.value
     // 没有选中会话时直接发：先建一条，再把消息发进去，不用先点「新建对话」
     if (conversationId == null) {
-      const created = await api('/agent/conversations', {
-        method: 'POST', body: JSON.stringify({ title: '新对话' })
-      })
-      conversationId = created.id
-      activeConversationId = conversationId
-      window.dispatchEvent(new Event('cdc-agent-chat-change'))
-      router.replace({ path: '/agent/chat', query: { c: String(conversationId) } })
+      conversationId = await createConversation()
     }
     activeConversationId = conversationId
-    const sent = await api(`/agent/conversations/${conversationId}/messages`, {
-      method: 'POST', body: JSON.stringify({ content, search, attachments })
-    })
+    let sent
+    try {
+      sent = await api(`/agent/conversations/${conversationId}/messages`, {
+        method: 'POST', body: JSON.stringify({ content, search, attachments })
+      })
+    } catch (e) {
+      // URL 里记的会话在服务端已不存在（数据被清理、换了账号）：新建一条再发一次
+      if (e.status !== 404) throw e
+      conversationId = await createConversation()
+      activeConversationId = conversationId
+      sent = await api(`/agent/conversations/${conversationId}/messages`, {
+        method: 'POST', body: JSON.stringify({ content, search, attachments })
+      })
+    }
     if (sent.searchUnavailable) {
       CdcMessage.info('本次未搜到网页，已按模型知识回答')
     }
