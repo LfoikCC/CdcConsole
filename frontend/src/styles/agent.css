@@ -193,6 +193,9 @@
 .agent-model-form, .agent-model-global { padding: 16px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 16px; }
 .agent-model-form-title { font-size: 13px; font-weight: 600; margin-bottom: 12px; }
 .agent-model-select { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); font-size: 12.5px; }
+/* 模型名：输入框与「获取列表」并排，拉到列表后下方出现下拉 */
+.agent-model-pick { display: flex; align-items: center; gap: 8px; }
+.agent-model-pick > :first-child { flex: 1; min-width: 0; }
 .agent-settings-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 /* 全局侧栏里的会话/项目树：沿用 .sb-folders 的样式，只补几个本应用专属的细节 */

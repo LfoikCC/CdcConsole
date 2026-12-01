@@ -23,6 +23,16 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +42,11 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/agent")
 public class AgentController {
+    /** 拉模型列表用，独立于对话通道。 */
+    private static final HttpClient MODEL_HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5)).build();
+    private static final ObjectMapper MODEL_JSON = new ObjectMapper();
+
     private final AgentRepository repo;
     private final AgentChatService chats;
     private final AgentStreamRegistry streams;
@@ -114,6 +129,98 @@ public class AgentController {
         repo.model(id).orElseThrow(() -> new IllegalArgumentException("模型不存在"));
         repo.enableModel(id);
         return repo.model(id).map(AgentModel::publicView).orElse(Map.of());
+    }
+
+    /**
+     * 拉取可选模型，供设置页下拉选择，省得手敲模型名。
+     *
+     * <p>API 类型调标准 {@code GET /models}；CLI 类型从 {@code --help} 里解析它支持的模型清单。
+     */
+    @PostMapping("/models/discover")
+    Map<String, Object> discoverModels(@RequestBody Map<String, Object> body) {
+        String type = text(body.get("type"), "api").strip().toLowerCase();
+        if ("cli".equals(type)) {
+            return Map.of("models", cliModels(text(body.get("command"), "codebuddy").strip()));
+        }
+        String baseUrl = text(body.get("baseUrl"), "").strip();
+        if (baseUrl.isEmpty()) throw new IllegalArgumentException("请先填写服务地址");
+        String apiKey = text(body.get("apiKey"), "");
+        // 编辑已有模型时密钥留空是常态，这时用库里存的那把
+        if (apiKey.isBlank() && body.get("modelId") != null) {
+            try {
+                long id = Long.parseLong(String.valueOf(body.get("modelId")));
+                apiKey = repo.model(id).map(AgentModel::apiKey).orElse("");
+            } catch (NumberFormatException ignored) { /* 非法 id 就当没有 */ }
+        }
+        return Map.of("models", apiModels(baseUrl, apiKey));
+    }
+
+    private List<Map<String, String>> apiModels(String baseUrl, String apiKey) {
+        String url = baseUrl.replaceAll("/+$", "") + "/models";
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(10))
+                .header("Accept", "application/json")
+                .GET();
+        if (apiKey != null && !apiKey.isBlank()) builder.header("Authorization", "Bearer " + apiKey);
+        try {
+            HttpResponse<String> response = MODEL_HTTP.send(builder.build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("服务返回 HTTP " + response.statusCode());
+            }
+            JsonNode root = MODEL_JSON.readTree(response.body());
+            List<Map<String, String>> items = new ArrayList<>();
+            for (JsonNode node : root.path("data")) {
+                String id = node.path("id").asText("");
+                if (id.isBlank()) continue;
+                Map<String, String> row = new LinkedHashMap<>();
+                row.put("id", id);
+                row.put("ownedBy", node.path("owned_by").asText(""));
+                items.add(row);
+            }
+            items.sort(Comparator.comparing(row -> row.get("id")));
+            return items;
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            throw new IllegalStateException("获取模型列表失败：" + reason);
+        }
+    }
+
+    /** CLI 的模型清单硬编码在 --help 里，只能跑一次解析出来。 */
+    private List<Map<String, String>> cliModels(String command) {
+        List<String> cmd = new ArrayList<>();
+        if (System.getProperty("os.name", "").toLowerCase().contains("win")
+                && !command.contains(" ") && !command.toLowerCase().endsWith(".exe")) {
+            cmd.add("cmd");
+            cmd.add("/c");
+        }
+        cmd.add(command.isBlank() ? "codebuddy" : command);
+        cmd.add("--help");
+        try {
+            Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (!process.waitFor(20, TimeUnit.SECONDS)) process.destroyForcibly();
+            int start = output.indexOf("Currently supported:");
+            if (start < 0) return List.of();
+            int open = output.indexOf('(', start);
+            int close = output.indexOf(')', open);
+            if (open < 0 || close < 0) return List.of();
+            List<Map<String, String>> items = new ArrayList<>();
+            for (String part : output.substring(open + 1, close).split(",")) {
+                String id = part.trim();
+                if (id.isEmpty()) continue;
+                Map<String, String> row = new LinkedHashMap<>();
+                row.put("id", id);
+                row.put("ownedBy", "codebuddy");
+                items.add(row);
+            }
+            return items;
+        } catch (Exception e) {
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            throw new IllegalStateException("无法读取 CodeBuddy CLI 模型列表：" + reason);
+        }
     }
 
     /** 把请求体收敛成一条模型配置；密钥留空表示沿用原值。 */

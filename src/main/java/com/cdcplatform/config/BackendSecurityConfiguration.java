@@ -45,7 +45,8 @@ public class BackendSecurityConfiguration {
  }
  private static boolean adminOnly(HttpServletRequest req){
   String p=req.getRequestURI(),m=req.getMethod();
-  if(p.startsWith("/api/users")||p.startsWith("/api/mail")||p.equals("/api/settings")||p.equals("/api/agent/config"))return true;
+  if(p.startsWith("/api/users")||p.startsWith("/api/mail")||p.equals("/api/settings")
+    ||p.equals("/api/agent/config")||p.startsWith("/api/agent/models"))return true;
   if(m.equals("GET"))return false;
   if(p.equals("/api/auth/password")||p.equals("/api/auth/logout")||p.equals("/api/auth/login"))return false;
   return !p.matches("/api/tasks/\\d+/actions/(start|pause|resume|stop)")&&!p.matches("/api/(sources|targets|accounts)/\\d+/probe")

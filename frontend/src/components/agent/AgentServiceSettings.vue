@@ -20,6 +20,8 @@ const form = reactive({
 })
 const keyConfigured = ref(false)
 const keyMasked = ref('')
+const modelOptions = ref([])
+const discovering = ref(false)
 
 const isCli = computed(() => form.type === 'cli')
 const editing = computed(() => models.value.find(item => item.id === editingId.value) || null)
@@ -38,6 +40,7 @@ async function load() {
 
 function resetForm() {
   editingId.value = null
+  modelOptions.value = []
   Object.assign(form, { name: '', type: 'api', baseUrl: '', apiKey: '', model: '', command: 'codebuddy' })
   keyConfigured.value = false
   keyMasked.value = ''
@@ -55,6 +58,28 @@ function edit(item) {
   })
   keyConfigured.value = !!item.hasKey
   keyMasked.value = ''
+}
+
+async function discover() {
+  discovering.value = true
+  try {
+    const body = await api('/agent/models/discover', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: form.type, baseUrl: form.baseUrl, apiKey: form.apiKey,
+        command: form.command, modelId: editingId.value
+      })
+    })
+    const list = (body.models || []).map(item => item.id)
+    modelOptions.value = list
+    if (!list.length) CdcMessage.warning('没有取到模型，可以手动填写')
+    else if (!form.model && list.length === 1) form.model = list[0]
+    else CdcMessage.success(`取到 ${list.length} 个模型`)
+  } catch (e) {
+    CdcMessage.error(e.message)
+  } finally {
+    discovering.value = false
+  }
 }
 
 async function submit() {
@@ -178,7 +203,14 @@ onMounted(load)
           </label>
           <label class="agent-setting-field">
             <span>模型名</span>
-            <cdc-input v-model="form.model" placeholder="deepseek-chat"/>
+            <div class="agent-model-pick">
+              <cdc-input v-model="form.model" placeholder="deepseek-chat"/>
+              <cdc-button size="sm" :loading="discovering" @click="discover">获取列表</cdc-button>
+            </div>
+            <select v-if="modelOptions.length" v-model="form.model" class="agent-model-select">
+              <option value="">从列表选择（共 {{ modelOptions.length }} 个）</option>
+              <option v-for="item in modelOptions" :key="item" :value="item">{{ item }}</option>
+            </select>
           </label>
           <label class="agent-setting-field">
             <span>API 密钥</span>
@@ -193,7 +225,14 @@ onMounted(load)
           </label>
           <label class="agent-setting-field">
             <span>模型（可留空）</span>
-            <cdc-input v-model="form.model" placeholder="留空使用 CLI 当前默认"/>
+            <div class="agent-model-pick">
+              <cdc-input v-model="form.model" placeholder="留空使用 CLI 当前默认"/>
+              <cdc-button size="sm" :loading="discovering" @click="discover">获取列表</cdc-button>
+            </div>
+            <select v-if="modelOptions.length" v-model="form.model" class="agent-model-select">
+              <option value="">从列表选择（共 {{ modelOptions.length }} 个）</option>
+              <option v-for="item in modelOptions" :key="item" :value="item">{{ item }}</option>
+            </select>
           </label>
         </template>
       </div>
