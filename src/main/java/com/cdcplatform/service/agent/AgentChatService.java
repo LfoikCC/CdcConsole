@@ -80,10 +80,7 @@ public class AgentChatService {
         }
         String text = content == null ? "" : content;
         Config config = repo.config();
-        if (!config.enabled() || config.baseUrl() == null || config.baseUrl().isBlank()
-                || config.model() == null || config.model().isBlank()) {
-            throw new IllegalStateException("智能体模型尚未配置，请联系管理员");
-        }
+        requireConfigured(config);
         if (repo.hasStreaming(conversationId)) throw new IllegalStateException("当前会话还有一条回复正在生成");
 
         // 搜索失败也要让模型知道：返回空列表时状态是 FAILED/EMPTY，提示词会明确说明没查到资料
@@ -141,7 +138,7 @@ public class AgentChatService {
         Message old = requireMessage(assistantId, ownerId);
         if (!"assistant".equals(old.role())) throw new IllegalArgumentException("只能重生成助手消息");
         Config config = repo.config();
-        if (!config.enabled()) throw new IllegalStateException("智能体模型尚未配置");
+        requireConfigured(config);
         List<Message> history = repo.messages(old.conversationId()).stream()
                 .filter(item -> item.id() < assistantId).toList();
         Message lastUser = history.stream().filter(item -> "user".equals(item.role()))
@@ -290,6 +287,22 @@ public class AgentChatService {
                 cancelled.remove(assistantId);
             }
         });
+    }
+
+    /**
+     * 判断当前配置能否真的发起请求。
+     *
+     * <p>API 通道要服务地址和模型名；CLI 通道借本机进程，只需要命令，不填地址和密钥。
+     */
+    static void requireConfigured(Config config) {
+        boolean ready = config != null && config.enabled() && (config.isCli()
+                ? notBlank(config.command())
+                : notBlank(config.baseUrl()) && notBlank(config.model()));
+        if (!ready) throw new IllegalStateException("智能体模型尚未配置，请联系管理员");
+    }
+
+    private static boolean notBlank(String value) {
+        return value != null && !value.isBlank();
     }
 
     public Conversation requireConversation(long id, long ownerId) {

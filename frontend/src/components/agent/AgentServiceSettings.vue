@@ -233,6 +233,7 @@ onMounted(load)
               <option value="">从列表选择（共 {{ modelOptions.length }} 个）</option>
               <option v-for="item in modelOptions" :key="item" :value="item">{{ item }}</option>
             </select>
+            <small class="agent-field-hint">本机 CLI 需先在终端执行一次 codebuddy 完成登录，否则对话会提示未登录。</small>
           </label>
         </template>
       </div>

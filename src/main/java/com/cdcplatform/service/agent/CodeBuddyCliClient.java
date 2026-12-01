@@ -54,7 +54,10 @@ public class CodeBuddyCliClient implements AgentModelClient {
                                                       Consumer<String> onDelta, Consumer<String> onReason,
                                                       List<Map<String, Object>> tools) throws Exception {
         AgentProperties.Cli cli = properties.getCli();
-        if (!cli.isEnabled()) throw new IllegalStateException("CodeBuddy CLI 未启用");
+        // 命令与模型以「启用中的模型配置」为准，yml 只作兜底：配置页填了就该生效
+        String commandText = notBlank(config.command()) ? config.command().trim() : cli.getCommand();
+        String modelText = notBlank(config.model()) ? config.model().trim() : cli.getModel();
+        if (!notBlank(commandText)) throw new IllegalStateException("CodeBuddy CLI 命令未配置");
 
         String systemPrompt = joinSystem(messages);
         String userPrompt = joinConversation(messages);
@@ -62,7 +65,7 @@ public class CodeBuddyCliClient implements AgentModelClient {
 
         Path systemPromptFile = null;
         List<String> command = new ArrayList<>();
-        command.addAll(baseCommand(cli));
+        command.addAll(baseCommand(commandText));
         command.add("-p");
         command.add(userPrompt);
         command.add("--output-format");
@@ -73,9 +76,9 @@ public class CodeBuddyCliClient implements AgentModelClient {
         command.add("--no-session-persistence");
         command.add("--port");
         command.add("0");
-        if (!cli.getModel().isBlank()) {
+        if (notBlank(modelText)) {
             command.add("--model");
-            command.add(cli.getModel());
+            command.add(modelText);
         }
         if (!systemPrompt.isBlank()) {
             if (systemPrompt.length() <= INLINE_PROMPT_LIMIT) {
@@ -238,9 +241,9 @@ public class CodeBuddyCliClient implements AgentModelClient {
         }
     }
 
-    private List<String> baseCommand(AgentProperties.Cli cli) {
+    private List<String> baseCommand(String rawCommand) {
         List<String> command = new ArrayList<>();
-        String raw = cli.getCommand() == null || cli.getCommand().isBlank() ? "codebuddy" : cli.getCommand().trim();
+        String raw = rawCommand == null || rawCommand.isBlank() ? "codebuddy" : rawCommand.trim();
         if (System.getProperty("os.name", "").toLowerCase().contains("win")
                 && !raw.contains(" ") && !raw.toLowerCase().endsWith(".exe")) {
             // Windows 下 npm 装的是 .cmd，必须经 cmd 才能启动
@@ -249,6 +252,10 @@ public class CodeBuddyCliClient implements AgentModelClient {
         }
         command.add(raw);
         return command;
+    }
+
+    private static boolean notBlank(String value) {
+        return value != null && !value.isBlank();
     }
 
     /** 所有 system 消息拼成 CLI 的系统提示词（我们的助手人设 + 搜索资料）。 */

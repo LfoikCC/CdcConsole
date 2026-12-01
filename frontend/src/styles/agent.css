@@ -193,6 +193,7 @@
 .agent-model-form, .agent-model-global { padding: 16px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 16px; }
 .agent-model-form-title { font-size: 13px; font-weight: 600; margin-bottom: 12px; }
 .agent-model-select { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.agent-field-hint { color: var(--muted-fg); font-size: 11.5px; line-height: 1.5; }
 /* 模型名：输入框与「获取列表」并排，拉到列表后下方出现下拉 */
 .agent-model-pick { display: flex; align-items: center; gap: 8px; }
 .agent-model-pick > :first-child { flex: 1; min-width: 0; }
