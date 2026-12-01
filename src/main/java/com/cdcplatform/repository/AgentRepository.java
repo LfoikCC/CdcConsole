@@ -1,6 +1,7 @@
 package com.cdcplatform.repository;
 
 import com.cdcplatform.config.AgentProperties;
+import com.cdcplatform.model.agent.AgentModels.AgentModel;
 import com.cdcplatform.model.agent.AgentModels.Attachment;
 import com.cdcplatform.model.agent.AgentModels.Config;
 import com.cdcplatform.model.agent.AgentModels.Conversation;
@@ -266,9 +267,68 @@ public class AgentRepository {
         var row = jdbc.sql("SELECT * FROM agent_config WHERE id = 1").query((rs, n) -> new Config(
                 rs.getBoolean("enabled"), rs.getString("base_url"), rs.getString("api_key"),
                 rs.getString("model"), rs.getInt("max_tokens"), rs.getInt("timeout_seconds"))).optional();
-        return row.orElseGet(() -> new Config(properties.isEnabled(), properties.getBaseUrl(),
+        Config global = row.orElseGet(() -> new Config(properties.isEnabled(), properties.getBaseUrl(),
                 properties.getApiKey(), properties.getModel(), properties.getMaxTokens(),
                 properties.getTimeoutSeconds()));
+        // 有模型列表后以启用项为准；没有（升级前）就沿用 agent_config 的单行配置
+        return activeModel()
+                .map(item -> new Config(global.enabled(), item.baseUrl(), item.apiKey(), item.model(),
+                        global.maxTokens(), global.timeoutSeconds(), item.type(), item.command()))
+                .orElse(global);
+    }
+
+    // ---------- 多模型配置 ----------
+
+    private static AgentModel readModel(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new AgentModel(rs.getLong("id"), rs.getString("name"), rs.getString("type"),
+                rs.getString("base_url"), rs.getString("api_key"), rs.getString("model"),
+                rs.getString("command"), rs.getBoolean("enabled"), rs.getInt("sort_order"));
+    }
+
+    public List<AgentModel> models() {
+        return jdbc.sql("SELECT * FROM agent_model ORDER BY sort_order, id")
+                .query((rs, n) -> readModel(rs)).list();
+    }
+
+    public java.util.Optional<AgentModel> model(long id) {
+        return jdbc.sql("SELECT * FROM agent_model WHERE id = :id").param("id", id)
+                .query((rs, n) -> readModel(rs)).optional();
+    }
+
+    /** 当前启用的模型；同一时间只有一条 enabled。 */
+    public java.util.Optional<AgentModel> activeModel() {
+        return jdbc.sql("SELECT * FROM agent_model WHERE enabled = TRUE ORDER BY sort_order, id LIMIT 1")
+                .query((rs, n) -> readModel(rs)).optional();
+    }
+
+    public void createModel(AgentModel item) {
+        jdbc.sql("""
+                INSERT INTO agent_model (id, name, type, base_url, api_key, model, command, enabled, sort_order)
+                VALUES (:id, :name, :type, :base, :key, :model, :command, :enabled, :sort)
+                """).param("id", item.id()).param("name", item.name()).param("type", item.type())
+                .param("base", item.baseUrl()).param("key", item.apiKey() == null ? "" : item.apiKey())
+                .param("model", item.model()).param("command", item.command())
+                .param("enabled", item.enabled()).param("sort", item.sortOrder()).update();
+    }
+
+    public void updateModel(AgentModel item) {
+        jdbc.sql("""
+                UPDATE agent_model SET name = :name, type = :type, base_url = :base, api_key = :key,
+                       model = :model, command = :command, sort_order = :sort
+                WHERE id = :id
+                """).param("id", item.id()).param("name", item.name()).param("type", item.type())
+                .param("base", item.baseUrl()).param("key", item.apiKey() == null ? "" : item.apiKey())
+                .param("model", item.model()).param("command", item.command())
+                .param("sort", item.sortOrder()).update();
+    }
+
+    public void deleteModel(long id) {
+        jdbc.sql("DELETE FROM agent_model WHERE id = :id").param("id", id).update();
+    }
+
+    /** 一条语句完成「只启用这一个」，避免两步之间的空窗。 */
+    public void enableModel(long id) {
+        jdbc.sql("UPDATE agent_model SET enabled = (id = :id)").param("id", id).update();
     }
 
     public void saveConfig(Config config) {

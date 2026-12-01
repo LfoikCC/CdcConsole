@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
 public class AgentChatService {
     private final AgentRepository repo;
     private final AgentPromptBuilder prompts;
-    private final OpenAiCompatibleClient client;
+    private final AgentModelClient client;
     private final AgentStreamRegistry registry;
     private final AgentSearchService search;
     private final AgentAttachmentService attachments;
@@ -40,7 +40,7 @@ public class AgentChatService {
             Executors.newVirtualThreadPerTaskExecutor();
 
     public AgentChatService(AgentRepository repo, AgentPromptBuilder prompts,
-                            OpenAiCompatibleClient client, AgentStreamRegistry registry,
+                            AgentModelClient client, AgentStreamRegistry registry,
                             AgentSearchService search, AgentAttachmentService attachments,
                             AgentToolRegistry tools, com.fasterxml.jackson.databind.ObjectMapper json) {
         this.repo = repo;

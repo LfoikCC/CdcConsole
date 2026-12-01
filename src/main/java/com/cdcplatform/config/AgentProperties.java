@@ -24,6 +24,8 @@ public class AgentProperties {
     private String attachmentDirectory = "";
     /** 联网搜索：双源抓取 + 正文增强，全部有默认值，不配也能跑。 */
     private Search search = new Search();
+    /** 改用本机 CodeBuddy CLI 作为模型通道，复用它的登录额度。 */
+    private Cli cli = new Cli();
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -47,6 +49,32 @@ public class AgentProperties {
     }
     public Search getSearch() { return search; }
     public void setSearch(Search search) { this.search = search == null ? new Search() : search; }
+    public Cli getCli() { return cli; }
+    public void setCli(Cli cli) { this.cli = cli == null ? new Cli() : cli; }
+
+    /**
+     * CodeBuddy CLI 通道：只借它的模型能力，上下文与工具都由我们控制。
+     *
+     * <p>开启后不再需要 base-url 与 api-key，但要求本机 CLI 已登录。
+     */
+    public static class Cli {
+        private boolean enabled = false;
+        /** 可执行命令；Windows 下会自动经 cmd 启动。 */
+        private String command = "codebuddy";
+        /** 指定模型；留空用 CLI 当前默认。 */
+        private String model = "";
+        /** 单次生成的最长等待，超过就强制结束进程。 */
+        private int timeoutSeconds = 180;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public String getCommand() { return command; }
+        public void setCommand(String command) { this.command = command == null ? "" : command; }
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model == null ? "" : model; }
+        public int getTimeoutSeconds() { return timeoutSeconds; }
+        public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+    }
 
     /** 联网搜索参数。抓取是增强项，任何一项配错都不该让对话不可用。 */
     public static class Search {

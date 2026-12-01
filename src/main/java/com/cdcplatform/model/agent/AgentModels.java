@@ -45,8 +45,36 @@ public final class AgentModels {
     /** 一次联网搜索的结果状态，供提示词与前端区分「没搜到」和「搜挂了」。 */
     public enum SearchStatus { OK, EMPTY, FAILED, DISABLED }
 
+    /** 一个可选的模型配置；type=api 走 OpenAI 兼容接口，type=cli 走本机 CodeBuddy CLI。 */
+    public record AgentModel(long id, String name, String type, String baseUrl, String apiKey,
+                             String model, String command, boolean enabled, int sortOrder) {
+        public boolean isCli() { return "cli".equalsIgnoreCase(type); }
+
+        /** 列表接口用：不回传密钥，只说明是否已设置。 */
+        public java.util.Map<String, Object> publicView() {
+            java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("id", id);
+            row.put("name", name);
+            row.put("type", isCli() ? "cli" : "api");
+            row.put("baseUrl", baseUrl == null ? "" : baseUrl);
+            row.put("model", model == null ? "" : model);
+            row.put("command", command == null ? "" : command);
+            row.put("enabled", enabled);
+            row.put("sortOrder", sortOrder);
+            row.put("hasKey", apiKey != null && !apiKey.isBlank());
+            return row;
+        }
+    }
+
     public record Config(boolean enabled, String baseUrl, String apiKey, String model,
-                         int maxTokens, int timeoutSeconds) {
+                         int maxTokens, int timeoutSeconds, String type, String command) {
+        /** 兼容旧调用：默认走 OpenAI 兼容接口。 */
+        public Config(boolean enabled, String baseUrl, String apiKey, String model,
+                      int maxTokens, int timeoutSeconds) {
+            this(enabled, baseUrl, apiKey, model, maxTokens, timeoutSeconds, "api", "");
+        }
+
+        public boolean isCli() { return "cli".equalsIgnoreCase(type); }
         /** 对外只回掩码，不把密钥发到浏览器。 */
         public MapView publicView() {
             return new MapView(enabled, baseUrl, mask(apiKey), model, maxTokens, timeoutSeconds,

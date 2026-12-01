@@ -1,0 +1,108 @@
+package com.cdcplatform.service.agent;
+
+import com.cdcplatform.config.AgentProperties;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** CLI 通道的纯逻辑：上下文拼装、增量解析、错误翻译。不启动真实进程。 */
+class CodeBuddyCliClientTest {
+
+    private final ObjectMapper json = new ObjectMapper();
+    private final CodeBuddyCliClient client = new CodeBuddyCliClient(json, new AgentProperties());
+
+    private static Map<String, Object> msg(String role, String content) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("role", role);
+        row.put("content", content);
+        return row;
+    }
+
+    @Test
+    void joinsSystemMessagesIntoOnePrompt() {
+        List<Map<String, Object>> messages = List.of(
+                msg("system", "你是数据平台助手"),
+                msg("system", "以下是联网搜索到的资料"),
+                msg("user", "问题"));
+
+        assertThat(CodeBuddyCliClient.joinSystem(messages))
+                .isEqualTo("你是数据平台助手\n\n以下是联网搜索到的资料");
+    }
+
+    @Test
+    void buildsConversationWithHistoryAndCurrentQuestion() {
+        List<Map<String, Object>> messages = List.of(
+                msg("system", "人设"),
+                msg("user", "第一个问题"),
+                msg("assistant", "第一个回答"),
+                msg("user", "第二个问题"));
+
+        String prompt = CodeBuddyCliClient.joinConversation(messages);
+
+        assertThat(prompt).contains("用户：第一个问题").contains("助手：第一个回答");
+        assertThat(prompt).contains("当前问题：\n第二个问题");
+        assertThat(prompt).doesNotContain("人设");
+    }
+
+    @Test
+    void singleTurnUsesQuestionDirectly() {
+        String prompt = CodeBuddyCliClient.joinConversation(List.of(msg("user", "就一个问题")));
+        assertThat(prompt).isEqualTo("就一个问题");
+    }
+
+    @Test
+    void ignoresImagePartsAndKeepsText() {
+        Map<String, Object> image = Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,xx"));
+        Map<String, Object> text = Map.of("type", "text", "text", "看看这张图");
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("role", "user");
+        row.put("content", List.of(text, image));
+
+        assertThat(CodeBuddyCliClient.flattenParts(row.get("content"))).isEqualTo("看看这张图");
+    }
+
+    @Test
+    void routesTextAndThinkingDeltas() {
+        List<String> deltas = new ArrayList<>();
+        List<String> reasons = new ArrayList<>();
+        StringBuilder content = new StringBuilder();
+        StringBuilder reasoning = new StringBuilder();
+
+        client.readStreamEvent(json.valueToTree(Map.of(
+                        "type", "content_block_delta",
+                        "delta", Map.of("type", "text_delta", "text", "正文"))),
+                content, reasoning, deltas::add, reasons::add);
+        client.readStreamEvent(json.valueToTree(Map.of(
+                        "type", "content_block_delta",
+                        "delta", Map.of("type", "thinking_delta", "thinking", "思考"))),
+                content, reasoning, deltas::add, reasons::add);
+
+        assertThat(deltas).containsExactly("正文");
+        assertThat(reasons).containsExactly("思考");
+        assertThat(content.toString()).isEqualTo("正文");
+        assertThat(reasoning.toString()).isEqualTo("思考");
+    }
+
+    @Test
+    void ignoresNonDeltaEvents() {
+        List<String> deltas = new ArrayList<>();
+        client.readStreamEvent(json.valueToTree(Map.of("type", "message_start")),
+                new StringBuilder(), new StringBuilder(), deltas::add, text -> { });
+        assertThat(deltas).isEmpty();
+    }
+
+    @Test
+    void translatesCommonFailures() {
+        assertThat(CodeBuddyCliClient.friendlyError("Authentication required. Please use /login", 1))
+                .contains("未登录");
+        assertThat(CodeBuddyCliClient.friendlyError("Error: listen EADDRINUSE", 1))
+                .contains("端口被占用");
+        assertThat(CodeBuddyCliClient.friendlyError("", 7)).contains("退出码 7");
+    }
+}

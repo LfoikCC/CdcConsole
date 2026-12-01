@@ -71,6 +71,12 @@ cdc:
     max-context-messages: ${CDC_AGENT_CONTEXT_MESSAGES:20}
     max-context-chars: ${CDC_AGENT_CONTEXT_CHARS:24000}
     attachment-directory: ${CDC_AGENT_ATTACHMENTS:./data}/agent/attachments
+    # 改用本机 CodeBuddy CLI 作为模型通道：复用登录额度，上下文仍由本系统拼装
+    cli:
+      enabled: ${CDC_AGENT_CLI_ENABLED:false}
+      command: ${CDC_AGENT_CLI_COMMAND:codebuddy}
+      model: ${CDC_AGENT_CLI_MODEL:}
+      timeout-seconds: ${CDC_AGENT_CLI_TIMEOUT:180}
     # 联网搜索：Bing + 搜狗双源抓取，前几条补正文；任何一项失败都只降级不中断
     search:
       enabled: ${CDC_AGENT_SEARCH_ENABLED:true}

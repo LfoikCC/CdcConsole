@@ -2,11 +2,13 @@ package com.cdcplatform.api;
 
 import com.cdcplatform.config.AgentProperties;
 import com.cdcplatform.model.PageResult;
+import com.cdcplatform.model.agent.AgentModels.AgentModel;
 import com.cdcplatform.model.agent.AgentModels.Config;
 import com.cdcplatform.model.agent.AgentModels.Conversation;
 import com.cdcplatform.repository.AgentRepository;
 import com.cdcplatform.service.agent.AgentAttachmentService;
 import com.cdcplatform.service.agent.AgentChatService;
+import com.cdcplatform.service.agent.AgentModelClient;
 import com.cdcplatform.service.agent.AgentPromptBuilder;
 import com.cdcplatform.service.agent.AgentStreamRegistry;
 import com.cdcplatform.service.agent.AgentToolRegistry;
@@ -34,12 +36,12 @@ public class AgentController {
     private final AgentChatService chats;
     private final AgentStreamRegistry streams;
     private final AgentPromptBuilder prompts;
-    private final OpenAiCompatibleClient client;
+    private final AgentModelClient client;
     private final AgentProperties defaults;
     private final AgentAttachmentService attachments;
 
     public AgentController(AgentRepository repo, AgentChatService chats, AgentStreamRegistry streams,
-                           AgentPromptBuilder prompts, OpenAiCompatibleClient client, AgentProperties defaults,
+                           AgentPromptBuilder prompts, AgentModelClient client, AgentProperties defaults,
                            AgentAttachmentService attachments) {
         this.repo = repo;
         this.chats = chats;
@@ -53,16 +55,92 @@ public class AgentController {
     @GetMapping("/status")
     Map<String, Object> status() {
         Config config = repo.config();
-        boolean configured = config.enabled() && notBlank(config.baseUrl()) && notBlank(config.model());
+        // CLI 通道不需要 base-url 与 key，只要本机 CLI 已登录即可
+        boolean cliMode = config.isCli();
+        boolean configured = config.enabled()
+                && (cliMode || (notBlank(config.baseUrl()) && notBlank(config.model())));
+        String model = cliMode
+                ? (notBlank(config.model()) ? config.model() : "CodeBuddy 默认模型")
+                : (config.model() == null ? "" : config.model());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configured", configured);
-        result.put("model", config.model() == null ? "" : config.model());
+        result.put("model", model);
+        result.put("cliMode", cliMode);
         result.put("searchConfigured", defaults.getSearch().isEnabled());
         return result;
     }
 
     @GetMapping("/config")
     Object config() { return repo.config().publicView(); }
+
+    // ---------- 多模型配置：列表 / 新增 / 编辑 / 删除 / 启用 ----------
+
+    @GetMapping("/models")
+    List<Map<String, Object>> models() {
+        return repo.models().stream().map(AgentModel::publicView).toList();
+    }
+
+    @PostMapping("/models")
+    ResponseEntity<?> createModel(@RequestBody Map<String, Object> body) {
+        AgentModel draft = modelFrom(body, null);
+        long id = repo.nextId();
+        // 第一条自动启用，省得用户新增完还要再点一次
+        boolean first = repo.models().isEmpty();
+        repo.createModel(new AgentModel(id, draft.name(), draft.type(), draft.baseUrl(), draft.apiKey(),
+                draft.model(), draft.command(), first, draft.sortOrder()));
+        if (first) repo.enableModel(id);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(repo.model(id).map(AgentModel::publicView).orElse(Map.of()));
+    }
+
+    @PatchMapping("/models/{id}")
+    Object updateModel(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        AgentModel current = repo.model(id).orElseThrow(() -> new IllegalArgumentException("模型不存在"));
+        AgentModel next = modelFrom(body, current);
+        repo.updateModel(new AgentModel(id, next.name(), next.type(), next.baseUrl(), next.apiKey(),
+                next.model(), next.command(), current.enabled(), next.sortOrder()));
+        return repo.model(id).map(AgentModel::publicView).orElse(Map.of());
+    }
+
+    @DeleteMapping("/models/{id}")
+    ResponseEntity<Void> deleteModel(@PathVariable long id) {
+        repo.model(id).orElseThrow(() -> new IllegalArgumentException("模型不存在"));
+        repo.deleteModel(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/models/{id}/enable")
+    Object enableModel(@PathVariable long id) {
+        repo.model(id).orElseThrow(() -> new IllegalArgumentException("模型不存在"));
+        repo.enableModel(id);
+        return repo.model(id).map(AgentModel::publicView).orElse(Map.of());
+    }
+
+    /** 把请求体收敛成一条模型配置；密钥留空表示沿用原值。 */
+    private AgentModel modelFrom(Map<String, Object> body, AgentModel current) {
+        String name = text(body.get("name"), current == null ? "" : current.name()).strip();
+        if (name.isEmpty()) throw new IllegalArgumentException("请填写模型名称");
+        String type = text(body.get("type"), current == null ? "api" : current.type()).strip().toLowerCase();
+        if (!"api".equals(type) && !"cli".equals(type)) type = "api";
+
+        String apiKey = body.get("apiKey") == null
+                ? (current == null ? "" : current.apiKey())
+                : String.valueOf(body.get("apiKey"));
+        if (apiKey.isBlank() && current != null) apiKey = current.apiKey();
+
+        String baseUrl = text(body.get("baseUrl"), current == null ? "" : current.baseUrl()).strip();
+        String model = text(body.get("model"), current == null ? "" : current.model()).strip();
+        String command = text(body.get("command"), current == null ? "codebuddy" : current.command()).strip();
+        if ("api".equals(type)) {
+            if (baseUrl.isEmpty()) throw new IllegalArgumentException("请填写服务地址");
+            if (model.isEmpty()) throw new IllegalArgumentException("请填写模型名称");
+        } else if (command.isEmpty()) {
+            command = "codebuddy";
+        }
+        int sort = integer(body.get("sortOrder"), current == null ? 0 : current.sortOrder());
+        return new AgentModel(current == null ? 0 : current.id(), name, type, baseUrl, apiKey, model,
+                command, current != null && current.enabled(), sort);
+    }
 
     @PutMapping("/config")
     Object saveConfig(@RequestBody Map<String, Object> body) {
@@ -83,7 +161,7 @@ public class AgentController {
     @PostMapping("/config/test")
     Map<String, Object> testConfig() {
         Config config = repo.config();
-        if (!notBlank(config.baseUrl()) || !notBlank(config.model())) {
+        if (!config.isCli() && (!notBlank(config.baseUrl()) || !notBlank(config.model()))) {
             throw new IllegalStateException("请先填写服务地址与模型名称");
         }
         try {

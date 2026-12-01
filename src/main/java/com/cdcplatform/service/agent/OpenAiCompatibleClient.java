@@ -32,7 +32,7 @@ import java.util.function.Consumer;
  * 不占 Tomcat 请求线程。
  */
 @Component
-public class OpenAiCompatibleClient {
+public class OpenAiCompatibleClient implements AgentModelClient {
     /** 工具回灌后模型要重新读上下文，首 token 可能很慢；给足 3 分钟避免误杀。 */
     private static final long IDLE_TIMEOUT_MS = 180_000;
     private final ObjectMapper json;
