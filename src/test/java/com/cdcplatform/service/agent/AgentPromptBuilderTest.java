@@ -53,4 +53,65 @@ class AgentPromptBuilderTest {
         assertThatThrownBy(() -> builder(20, 24000).build(history, "  "))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    // ---------- 搜索上下文 ----------
+
+    private static com.cdcplatform.model.agent.AgentModels.SearchResult source(String title, String content) {
+        return new com.cdcplatform.model.agent.AgentModels.SearchResult(
+                title, "https://example.com/" + title, "摘要" + title, "example.com", "", content);
+    }
+
+    @Test
+    void injectsSourcesWithIndexUrlAndContent() {
+        var sources = List.of(source("甲", "甲的正文"), source("乙", null));
+        var result = builder(20, 24000).build(List.of(), "问题", sources, null,
+                com.cdcplatform.model.agent.AgentModels.SearchStatus.OK, null);
+
+        String searchBlock = String.valueOf(result.get(1).get("content"));
+        assertThat(result.get(1).get("role")).isEqualTo("system");
+        assertThat(searchBlock).contains("[1] 甲").contains("链接：https://example.com/甲").contains("摘要：摘要甲");
+        assertThat(searchBlock).contains("正文：甲的正文");
+        assertThat(searchBlock).contains("[2] 乙");
+        // 第二条没有正文，就不该出现空的「正文：」
+        assertThat(searchBlock.split("正文：", -1)).hasSize(2);
+    }
+
+    @Test
+    void tellsModelWhenSearchFailed() {
+        var result = builder(20, 24000).build(List.of(), "问题", null, null,
+                com.cdcplatform.model.agent.AgentModels.SearchStatus.FAILED, "bing: HTTP 503");
+        String block = String.valueOf(result.get(1).get("content"));
+        assertThat(block).contains("联网搜索失败").contains("bing: HTTP 503").contains("禁止编造");
+        assertThat(block).doesNotContain("以下是联网搜索到的资料");
+    }
+
+    @Test
+    void tellsModelWhenSearchEmpty() {
+        var result = builder(20, 24000).build(List.of(), "问题", null, null,
+                com.cdcplatform.model.agent.AgentModels.SearchStatus.EMPTY, null);
+        assertThat(String.valueOf(result.get(1).get("content")))
+                .contains("没有找到相关网页").contains("不要编造");
+    }
+
+    @Test
+    void addsNothingWhenStatusNull() {
+        var result = builder(20, 24000).build(List.of(), "问题", null, null, null, null);
+        assertThat(result).hasSize(2); // system + 当前输入，没有额外搜索块
+    }
+
+    @Test
+    void capsPromptSourcesAndClips() {
+        AgentProperties properties = new AgentProperties();
+        properties.getSearch().setPromptSources(2);
+        properties.getSearch().setPromptChars(1000);
+        var builder = new AgentPromptBuilder(properties);
+        var sources = List.of(source("一", null), source("二", null), source("三", null));
+
+        String block = String.valueOf(builder.build(List.of(), "问题", sources, null,
+                com.cdcplatform.model.agent.AgentModels.SearchStatus.OK, null).get(1).get("content"));
+
+        assertThat(block).contains("[1] 一").contains("[2] 二");
+        assertThat(block).doesNotContain("[3] 三");
+        assertThat(block).contains("另有 1 条结果未列出");
+    }
 }

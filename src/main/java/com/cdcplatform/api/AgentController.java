@@ -57,7 +57,7 @@ public class AgentController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configured", configured);
         result.put("model", config.model() == null ? "" : config.model());
-        result.put("searchConfigured", true);
+        result.put("searchConfigured", defaults.getSearch().isEnabled());
         return result;
     }
 

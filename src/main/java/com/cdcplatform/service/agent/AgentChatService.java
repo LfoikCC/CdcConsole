@@ -59,7 +59,13 @@ public class AgentChatService {
     }
 
     public record SentMessage(long conversationId, long userMessageId, long assistantId,
-                              boolean searchUnavailable) {}
+                              boolean searchUnavailable,
+                              com.cdcplatform.model.agent.AgentModels.SearchStatus searchStatus) {
+        public SentMessage(long conversationId, long userMessageId, long assistantId,
+                           boolean searchUnavailable) {
+            this(conversationId, userMessageId, assistantId, searchUnavailable, null);
+        }
+    }
 
     public SentMessage send(long ownerId, long conversationId, String content, boolean useSearch,
                             List<Long> attachmentIds) {
@@ -80,11 +86,16 @@ public class AgentChatService {
         }
         if (repo.hasStreaming(conversationId)) throw new IllegalStateException("当前会话还有一条回复正在生成");
 
-        // 搜索失败返回空列表：不落库、不进提示词，模型照常回答
-        List<com.cdcplatform.model.agent.AgentModels.SearchResult> found =
-                useSearch ? search.search(text.isBlank() ? (attachmentIds == null ? "" : "附件") : text) : null;
+        // 搜索失败也要让模型知道：返回空列表时状态是 FAILED/EMPTY，提示词会明确说明没查到资料
+        com.cdcplatform.service.agent.search.SearchOutcome searchOutcome = useSearch
+                ? search.searchWithStatus(text.isBlank() ? (attachmentIds == null ? "" : "附件") : text)
+                : null;
         List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources =
-                (found == null || found.isEmpty()) ? null : found;
+                (searchOutcome == null || searchOutcome.results().isEmpty()) ? null : searchOutcome.results();
+        com.cdcplatform.model.agent.AgentModels.SearchStatus searchStatus =
+                searchOutcome == null ? null : searchOutcome.status();
+        String searchDetail = searchOutcome == null || searchOutcome.errors().isEmpty()
+                ? null : String.join("；", searchOutcome.errors());
 
         // 附件拼成多模态 content；图片走 data URL，文本类抽内容
         List<Map<String, Object>> parts = attachments.contentParts(text, attachmentIds, ownerId);
@@ -116,13 +127,14 @@ public class AgentChatService {
         if (sources != null) {
             try {
                 repo.saveSearch(assistantId, json.writeValueAsString(
-                        new com.cdcplatform.model.agent.AgentModels.SearchPayload(text, sources)));
+                        new com.cdcplatform.model.agent.AgentModels.SearchPayload(text, sources,
+                                searchStatus == null ? null : searchStatus.name())));
             } catch (Exception ignored) { /* 存不下来不影响回答本身 */ }
         }
         cancelled.remove(assistantId);
         generate(assistantId, conversationId, history, text.isBlank() ? "请查看我发送的附件" : text,
-                config, sources, parts, ctx);
-        return new SentMessage(conversationId, userId, assistantId, useSearch && sources == null);
+                config, sources, parts, ctx, searchStatus, searchDetail);
+        return new SentMessage(conversationId, userId, assistantId, useSearch && sources == null, searchStatus);
     }
 
     public long regenerate(long ownerId, long assistantId) {
@@ -137,19 +149,28 @@ public class AgentChatService {
                 .orElseThrow(() -> new IllegalArgumentException("找不到可重生成的用户消息"));
         if (repo.hasStreaming(old.conversationId())) throw new IllegalStateException("当前会话还有一条回复正在生成");
 
-        // 重生成沿用上一条的搜索结果，不重复计费
+        // 重生成沿用上一条的搜索结果，不重复抓取
         List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources = null;
+        com.cdcplatform.model.agent.AgentModels.SearchStatus searchStatus = null;
+        String searchDetail = null;
         if (old.searchJson() != null && !old.searchJson().isBlank()) {
             try {
-                sources = json.readValue(old.searchJson(),
-                        com.cdcplatform.model.agent.AgentModels.SearchPayload.class).results();
+                com.cdcplatform.model.agent.AgentModels.SearchPayload payload = json.readValue(old.searchJson(),
+                        com.cdcplatform.model.agent.AgentModels.SearchPayload.class);
+                sources = payload.results();
+                // 旧数据没有 status 字段：有结果就按 OK 处理，行为与改造前一致
+                searchStatus = payload.status() == null
+                        ? (sources == null || sources.isEmpty() ? null
+                            : com.cdcplatform.model.agent.AgentModels.SearchStatus.OK)
+                        : com.cdcplatform.model.agent.AgentModels.SearchStatus.valueOf(payload.status());
             } catch (Exception ignored) { }
         }
         long newId = repo.nextId();
         repo.insertMessage(newId, old.conversationId(), "assistant", "", "STREAMING", config.model());
         if (sources != null) repo.saveSearch(newId, old.searchJson());
         cancelled.remove(newId);
-        generate(newId, old.conversationId(), history, lastUser.content(), config, sources, null, null);
+        generate(newId, old.conversationId(), history, lastUser.content(), config, sources, null, null,
+                searchStatus, searchDetail);
         return newId;
     }
 
@@ -165,13 +186,16 @@ public class AgentChatService {
                           String userContent, Config config,
                           List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources,
                           List<Map<String, Object>> contentParts,
-                          AgentToolRegistry.AgentContext ctx) {
+                          AgentToolRegistry.AgentContext ctx,
+                          com.cdcplatform.model.agent.AgentModels.SearchStatus searchStatus,
+                          String searchDetail) {
         registry.begin(assistantId);
         GENERATORS.submit(() -> {
             StringBuilder buffer = new StringBuilder();
             StringBuilder reasoning = new StringBuilder();
             try {
-                var messages = prompts.build(history, userContent, sources, contentParts);
+                var messages = prompts.build(history, userContent, sources, contentParts,
+                        searchStatus, searchDetail);
                 var specs = tools.specs();
                 var result = client.stream(config, messages, text -> {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();

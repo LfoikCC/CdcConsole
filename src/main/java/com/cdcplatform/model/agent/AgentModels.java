@@ -22,9 +22,28 @@ public final class AgentModels {
                           OffsetDateTime createdAt, OffsetDateTime completedAt, String reasoning,
                           String searchJson, String attachmentsJson) {}
 
-    public record SearchResult(String title, String url, String snippet, String source, String date) {}
+    /** 搜索结果的抓取正文，只有前几条会有；旧数据反序列化时为 null。 */
+    public record SearchResult(String title, String url, String snippet, String source, String date,
+                               String content) {
+        /** 兼容只产出摘要的解析器与旧 JSON。 */
+        public SearchResult(String title, String url, String snippet, String source, String date) {
+            this(title, url, snippet, source, date, null);
+        }
 
-    public record SearchPayload(String query, List<SearchResult> results) {}
+        public SearchResult withContent(String value) {
+            return new SearchResult(title, url, snippet, source, date, value);
+        }
+    }
+
+    /** status 为 null 表示旧数据，按 results 是否为空推断。 */
+    public record SearchPayload(String query, List<SearchResult> results, String status) {
+        public SearchPayload(String query, List<SearchResult> results) {
+            this(query, results, null);
+        }
+    }
+
+    /** 一次联网搜索的结果状态，供提示词与前端区分「没搜到」和「搜挂了」。 */
+    public enum SearchStatus { OK, EMPTY, FAILED, DISABLED }
 
     public record Config(boolean enabled, String baseUrl, String apiKey, String model,
                          int maxTokens, int timeoutSeconds) {
