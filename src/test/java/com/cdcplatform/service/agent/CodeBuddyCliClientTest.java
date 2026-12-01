@@ -105,4 +105,24 @@ class CodeBuddyCliClientTest {
                 .contains("端口被占用");
         assertThat(CodeBuddyCliClient.friendlyError("", 7)).contains("退出码 7");
     }
+
+    /**
+     * 宿主（桌面端 / IDE 集成）会注入自己的会话令牌，子进程继承后会覆盖用户终端里的登录态，
+     * 表现为 401。所以只把系统变量传给 CLI。
+     */
+    @Test
+    void childProcessOnlySeesSystemEnvironment() {
+        ProcessBuilder builder = new ProcessBuilder("cmd", "/c", "echo", "hi");
+        builder.environment().put("CODEBUDDY_AUTH_TOKEN", "stale");
+        builder.environment().put("WORKBUDDY_VLM_AUTH_TOKEN", "stale");
+        builder.environment().put("http_proxy", "http://127.0.0.1:1");
+
+        CodeBuddyCliClient.prepareEnvironment(builder);
+
+        assertThat(builder.environment()).doesNotContainKey("CODEBUDDY_AUTH_TOKEN");
+        assertThat(builder.environment()).doesNotContainKey("WORKBUDDY_VLM_AUTH_TOKEN");
+        assertThat(builder.environment()).doesNotContainKey("http_proxy");
+        assertThat(builder.environment()).containsKey("PATH");
+        assertThat(builder.environment().get("NO_COLOR")).isEqualTo("1");
+    }
 }

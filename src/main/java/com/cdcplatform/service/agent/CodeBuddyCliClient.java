@@ -41,6 +41,13 @@ public class CodeBuddyCliClient implements AgentModelClient {
     /** 命令行参数过长会被系统截断，超过这个长度就写临时文件。 */
     private static final int INLINE_PROMPT_LIMIT = 6000;
 
+    /** 传给 CLI 子进程的环境变量白名单：够它找到 Node 和临时目录即可。 */
+    private static final List<String> SYSTEM_ENV = List.of(
+            "PATH", "PATHEXT", "SystemRoot", "windir", "COMSPEC", "TEMP", "TMP",
+            "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME",
+            "USERNAME", "USERDOMAIN", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+            "OS", "ProgramFiles", "ProgramData", "PUBLIC");
+
     private final ObjectMapper json;
     private final AgentProperties properties;
 
@@ -102,8 +109,7 @@ public class CodeBuddyCliClient implements AgentModelClient {
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.redirectErrorStream(false);
-            builder.environment().put("NO_COLOR", "1");
-            builder.environment().put("FORCE_COLOR", "0");
+            prepareEnvironment(builder);
             process = builder.start();
 
             Process running = process;
@@ -239,6 +245,31 @@ public class CodeBuddyCliClient implements AgentModelClient {
                 if (!text.isEmpty()) { reasoning.append(text); onReason.accept(text); }
             }
         }
+    }
+
+    /**
+     * CLI 运行只需要系统变量。宿主进程（桌面端、IDE 集成）常注入自己的会话令牌和网关变量，
+     * 子进程继承后会覆盖用户在终端里的登录态，表现为 401 Authentication required。
+     *
+     * <p>所以清空后按白名单重建，CLI 只能读到自己的配置文件。
+     */
+    static void prepareEnvironment(ProcessBuilder builder) {
+        Map<String, String> inherited = new LinkedHashMap<>(builder.environment());
+        builder.environment().clear();
+        for (String name : SYSTEM_ENV) {
+            String value = inherited.get(name);
+            if (value == null) {
+                for (Map.Entry<String, String> entry : inherited.entrySet()) {
+                    if (entry.getKey().equalsIgnoreCase(name)) {
+                        value = entry.getValue();
+                        break;
+                    }
+                }
+            }
+            if (value != null) builder.environment().put(name, value);
+        }
+        builder.environment().put("NO_COLOR", "1");
+        builder.environment().put("FORCE_COLOR", "0");
     }
 
     private List<String> baseCommand(String rawCommand) {
