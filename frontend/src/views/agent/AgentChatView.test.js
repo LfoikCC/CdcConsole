@@ -79,6 +79,28 @@ beforeEach(() => {
 })
 
 describe('AgentChatView', () => {
+  it('POST 还没返回时就显示处理中，不让用户对着空白等', async () => {
+    let release
+    const original = api.getMockImplementation()
+    api.mockImplementation(async (path, options) => {
+      const match = path.match(/^\/agent\/conversations\/(\d+)\/messages$/)
+      if (match && options?.method === 'POST') {
+        await new Promise(resolve => { release = resolve })
+        return { userMessageId: 10, assistantId: 11 }
+      }
+      return original(path, options)
+    })
+    const wrapper = await mountView()
+    await wrapper.find('.agent-composer-input').setValue('数据中台')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(wrapper.find('.agent-pending').exists()).toBe(true)
+    expect(wrapper.find('.agent-pending').text()).toContain('正在搜索资料并连接模型')
+    release?.()
+    api.mockImplementation(original)
+  })
+
   it('空会话给出引导文案，模型名交给全局顶栏展示', async () => {
     const spy = vi.fn()
     window.addEventListener('cdc-agent-status-change', spy)

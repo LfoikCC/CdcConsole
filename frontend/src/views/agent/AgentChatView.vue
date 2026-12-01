@@ -2,7 +2,7 @@
 /** 智能体应用：左侧历史对话，右侧流式对话。 */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, Bot } from 'lucide-vue-next'
+import { ArrowDown, Bot, Loader2 } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage } from '../../components/ui/feedback'
 import MessageItem from '../../components/agent/MessageItem.vue'
@@ -35,6 +35,19 @@ let pendingText = ''
 let pendingReason = ''
 let flushTimer = null
 let streamingMessage = null
+
+// 从点发送就开始走秒：搜索与等首 token 都可能很久，不能让用户对着空白猜
+const pendingSeconds = ref(0)
+let pendingTimer = null
+function startPending() {
+  pendingSeconds.value = 0
+  clearInterval(pendingTimer)
+  pendingTimer = setInterval(() => { pendingSeconds.value += 1 }, 1000)
+}
+function stopPending() {
+  clearInterval(pendingTimer)
+  pendingTimer = null
+}
 
 async function loadStatus() {
   try {
@@ -127,6 +140,7 @@ async function runStream(assistantId, target) {
         if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
         streamingMessage = null
         busy.value = false
+        stopPending()
         target.status = payload?.stopped ? 'STOPPED' : 'DONE'
         if (target.startedAt) target.elapsedMs = Date.now() - target.startedAt
         const id = activeConversationId ?? currentId.value
@@ -141,6 +155,7 @@ async function runStream(assistantId, target) {
     if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
     streamingMessage = null
     busy.value = false
+    stopPending()
     target.status = 'FAILED'
     target.errorMessage = e.message
     error.value = e.message
@@ -162,6 +177,9 @@ async function createConversation() {
 
 async function send(content, search = false, attachments = []) {
   if (busy.value) return
+  // POST 阶段包含联网搜索，可能几秒才有第一条消息；先给出可见反馈
+  startPending()
+  busy.value = true
   try {
     let conversationId = currentId.value
     // 没有选中会话时直接发：先建一条，再把消息发进去，不用先点「新建对话」
@@ -203,6 +221,7 @@ async function send(content, search = false, attachments = []) {
     // 用户就会看到「不流式，结束时一口气冒出来」
     await runStream(sent.assistantId, messages.value[messages.value.length - 1])
   } catch (e) {
+    stopPending()
     CdcMessage.error(e.message)
     error.value = e.message
   }
@@ -236,21 +255,40 @@ function jumpToBottom() {
   if (el) el.scrollTop = el.scrollHeight
 }
 
-watch(() => route.query.c, value => {
+/** 后端把 delta/reason/tool 都缓存在内存里，重新订阅会完整重放；这里只负责接上。 */
+async function resumeIfStreaming() {
+  if (busy.value || !messages.value.length) return
+  const streaming = messages.value.find(item => item.role === 'assistant' && item.status === 'STREAMING')
+  if (!streaming) return
+  // 重放会再发一遍已生成的片段，先清空本地内容，避免重复追加
+  streaming.reasoning = ''
+  streaming.content = ''
+  stick.value = true
+  startPending()
+  busy.value = true
+  await runStream(streaming.id, streaming)
+}
+
+watch(() => route.query.c, async value => {
   if (busy.value) stop()
   activeConversationId = value ? Number(value) : null
-  loadMessages(activeConversationId)
+  await loadMessages(activeConversationId)
+  if (ready.value) await resumeIfStreaming()
 })
 
 onMounted(async () => {
   await loadStatus()
   await loadMessages(currentId.value)
   ready.value = true
+  // 从别的应用切回来时，如果这条消息还在生成，接上流而不是停在半截
+  await resumeIfStreaming()
 })
 
 onBeforeUnmount(() => {
   if (flushTimer) clearTimeout(flushTimer)
   controller?.abort()
+  // 只断本地连接，后端生成继续；回来时 resumeIfStreaming 会重放
+  streamingMessage = null
 })
 </script>
 
@@ -267,12 +305,17 @@ onBeforeUnmount(() => {
         <div ref="scrollEl" class="agent-messages" @scroll="onScroll">
          <div class="agent-messages-inner">
           <div v-if="messageLoading" class="agent-empty">加载对话…</div>
-          <div v-else-if="!messages.length" class="agent-empty">
+          <div v-else-if="!messages.length && !busy" class="agent-empty">
             <Bot :size="30"/>
             <h2>开始一段对话</h2>
             <p>提问、粘贴报错、让它写代码——代码块可以直接复制、下载或运行预览。</p>
           </div>
           <MessageItem v-for="item in messages" :key="item.id" :message="item" @retry="retry" @search="openSearch"/>
+          <div v-if="busy" class="agent-pending">
+            <Loader2 :size="12" class="agent-spin"/>
+            <span v-if="!messages.length">正在搜索资料并连接模型… {{ pendingSeconds }}s</span>
+            <span v-else>处理中 {{ pendingSeconds }}s</span>
+          </div>
          </div>
         </div>
         <button v-if="showJump" type="button" class="agent-jump" @click="jumpToBottom">

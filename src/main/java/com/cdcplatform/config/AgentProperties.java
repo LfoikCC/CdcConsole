@@ -55,9 +55,9 @@ public class AgentProperties {
         /** 合并后交给前端的条数上限。 */
         private int maxResults = 8;
         /** 进提示词的条数上限。 */
-        private int promptSources = 6;
+        private int promptSources = 3;
         /** 搜索上下文进提示词的字符硬顶。 */
-        private int promptChars = 8000;
+        private int promptChars = 4000;
         /** 双源并行总预算。 */
         private int budgetMs = 5000;
         /** 单个搜索源的请求超时。 */
@@ -65,7 +65,7 @@ public class AgentProperties {
         /** 是否抓取前几条的正文。 */
         private boolean fetchContent = true;
         private int contentCount = 3;
-        private int contentChars = 1500;
+        private int contentChars = 800;
         private int contentTimeoutMs = 2500;
         private int cacheTtlSeconds = 600;
         private int cacheMaxEntries = 200;

@@ -75,13 +75,13 @@ cdc:
     search:
       enabled: ${CDC_AGENT_SEARCH_ENABLED:true}
       max-results: ${CDC_AGENT_SEARCH_MAX_RESULTS:8}
-      prompt-sources: ${CDC_AGENT_SEARCH_PROMPT_SOURCES:6}
-      prompt-chars: ${CDC_AGENT_SEARCH_PROMPT_CHARS:8000}
+      prompt-sources: ${CDC_AGENT_SEARCH_PROMPT_SOURCES:3}
+      prompt-chars: ${CDC_AGENT_SEARCH_PROMPT_CHARS:4000}
       budget-ms: ${CDC_AGENT_SEARCH_BUDGET_MS:5000}
       provider-timeout-ms: ${CDC_AGENT_SEARCH_PROVIDER_TIMEOUT_MS:4000}
       fetch-content: ${CDC_AGENT_SEARCH_FETCH_CONTENT:true}
       content-count: ${CDC_AGENT_SEARCH_CONTENT_COUNT:3}
-      content-chars: ${CDC_AGENT_SEARCH_CONTENT_CHARS:1500}
+      content-chars: ${CDC_AGENT_SEARCH_CONTENT_CHARS:800}
       content-timeout-ms: ${CDC_AGENT_SEARCH_CONTENT_TIMEOUT_MS:2500}
       cache-ttl-seconds: ${CDC_AGENT_SEARCH_CACHE_TTL:600}
       cache-max-entries: ${CDC_AGENT_SEARCH_CACHE_MAX:200}
