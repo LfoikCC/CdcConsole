@@ -1,5 +1,6 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { CdcMessage } from '../components/ui/feedback'
 import { Save } from 'lucide-vue-next'
 import { api } from '../api'
@@ -7,16 +8,24 @@ import MailSettings from '../components/MailSettings.vue'
 import UserManagement from '../components/UserManagement.vue'
 import AgentServiceSettings from '../components/agent/AgentServiceSettings.vue'
 
+const route=useRoute()
+// 导航在左侧栏，用 ?tab= 区分四个面板；缺省回落到通用设置
+const tab=computed(()=>{
+  const value=String(route.query.tab||'general')
+  return ['general','mail','agent','users'].includes(value)?value:'general'
+})
 const form=reactive({segmentSizeMb:100,retentionDays:7,alertRetentionDays:30}), status=ref({}), loading=ref(false)
-const tab=ref('general')
-onMounted(async()=>{try{const [settings,runtime]=await Promise.all([api('/settings'),api('/status')]);Object.assign(form,settings);status.value=runtime}catch(e){CdcMessage.error(e.message)}})
+async function load(){try{const [settings,runtime]=await Promise.all([api('/settings'),api('/status')]);Object.assign(form,settings);status.value=runtime}catch(e){CdcMessage.error(e.message)}}
+onMounted(load)
+// 切到通用设置时刷新，避免别的标签页改过数据后显示旧值
+watch(tab,value=>{if(value==='general')load()})
 async function save(){loading.value=true;try{Object.assign(form,await api('/settings',{method:'PUT',body:JSON.stringify(form)}));CdcMessage.success('系统设置已保存')}catch(e){CdcMessage.error(e.message)}finally{loading.value=false}}
 </script>
 
 <template>
   <div class="settings-page" :class="{'settings-users-page':tab==='users'}">
 
-    <div class="page-controls"><div class="tabs" aria-label="系统设置"><button class="tab" :class="{active:tab==='general'}" @click="tab='general'">通用设置</button><button class="tab" :class="{active:tab==='mail'}" @click="tab='mail'">邮件服务</button><button class="tab" :class="{active:tab==='agent'}" @click="tab='agent'">智能体</button><button class="tab" :class="{active:tab==='users'}" @click="tab='users'">用户管理</button></div><cdc-button v-if="tab==='general'" type="primary" :loading="loading" @click="save"><Save :size="15"/>保存设置</cdc-button></div>
+    <div v-if="tab==='general'" class="page-controls"><cdc-button type="primary" :loading="loading" @click="save"><Save :size="15"/>保存设置</cdc-button></div>
     <UserManagement v-if="tab==='users'"/>
     <MailSettings v-else-if="tab==='mail'"/>
     <AgentServiceSettings v-else-if="tab==='agent'"/>

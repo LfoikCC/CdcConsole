@@ -215,6 +215,23 @@ public class DevFlowRepository {
         }
     }
 
+    /**
+     * 带乐观锁的更新：版本不匹配返回 0，由调用方转 409。
+     *
+     * @return 1=更新成功，0=版本冲突
+     */
+    public int update(long id, String name, String description, DevGraph graph, int expectedVersion) {
+        return jdbc.sql("""
+                        UPDATE dev_flow
+                           SET name=:name, description=:description, graph_json=:graph,
+                               version=version+1, updated_at=CURRENT_TIMESTAMP
+                         WHERE id=:id AND version=:version
+                        """)
+                .param("id", id).param("name", name)
+                .param("description", description == null ? "" : description)
+                .param("graph", writeGraph(graph)).param("version", expectedVersion).update();
+    }
+
     public void update(long id, String name, String description, DevGraph graph) {
         int changed = jdbc.sql("""
                         UPDATE dev_flow

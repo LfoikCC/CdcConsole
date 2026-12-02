@@ -398,16 +398,20 @@ public class AgentController {
                 catch (NumberFormatException ignored) { }
             }
         }
-        AgentToolRegistry.AgentContext ctx = null;
+        // 总是带上角色：写权限只认服务端注入的 role，不认前端传的 mode
+        var currentUser = user(authentication);
+        Long dashboardId = null;
+        String mode = null;
         if (body.get("context") instanceof Map<?, ?> map) {
-            Long dashboardId = null;
             try {
                 Object value = map.get("dashboardId");
                 if (value != null) dashboardId = Long.valueOf(String.valueOf(value));
             } catch (NumberFormatException ignored) { }
-            ctx = new AgentToolRegistry.AgentContext(userId(authentication), dashboardId,
-                    map.get("mode") == null ? null : String.valueOf(map.get("mode")));
+            mode = map.get("mode") == null ? null : String.valueOf(map.get("mode"));
         }
+        AgentToolRegistry.AgentContext ctx = new AgentToolRegistry.AgentContext(
+                currentUser.id(), dashboardId, mode, false, 0L, id,
+                currentUser.role(), currentUser.username());
         return ResponseEntity.status(HttpStatus.ACCEPTED)
                 .body(chats.send(userId(authentication), id, content, search, attachmentIds, ctx));
     }
@@ -449,13 +453,19 @@ public class AgentController {
 
     @PostMapping("/messages/{id}/regenerate")
     Map<String, Object> regenerate(@PathVariable long id, Authentication authentication) {
-        return Map.of("assistantId", chats.regenerate(userId(authentication), id));
+        var currentUser = user(authentication);
+        return Map.of("assistantId", chats.regenerate(currentUser.id(), id,
+                currentUser.role(), currentUser.username()));
+    }
+
+    private static com.cdcplatform.service.ConsoleIdentityService.User user(Authentication authentication) {
+        Object principal = authentication == null ? null : authentication.getPrincipal();
+        if (principal instanceof com.cdcplatform.service.ConsoleIdentityService.User user) return user;
+        throw new IllegalStateException("无法识别当前用户");
     }
 
     private static long userId(Authentication authentication) {
-        Object principal = authentication == null ? null : authentication.getPrincipal();
-        if (principal instanceof com.cdcplatform.service.ConsoleIdentityService.User user) return user.id();
-        throw new IllegalStateException("无法识别当前用户");
+        return user(authentication).id();
     }
 
     private static boolean notBlank(String text) { return text != null && !text.isBlank(); }

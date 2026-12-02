@@ -9,6 +9,7 @@ import MessageItem from '../../components/agent/MessageItem.vue'
 import Composer from '../../components/agent/Composer.vue'
 import SearchResultDrawer from '../../components/agent/SearchResultDrawer.vue'
 import { streamMessage } from '../../agent/stream'
+import { listProposals, confirmProposal, rejectProposal } from '../../agent/proposals'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,6 +26,8 @@ const searchConfigured = ref(false)
 const modelName = ref('')
 const searchPayload = ref(null)
 const searchDrawerOpen = ref(false)
+const proposals = ref([])
+const busyProposalId = ref(null)
 const scrollEl = ref(null)
 const stick = ref(true)
 const showJump = ref(false)
@@ -62,6 +65,14 @@ function stopPending() {
   pendingTimer = null
 }
 
+/** 流结束的统一清理：刷出残余文本、停计时、退出忙碌态。 */
+function finishStream() {
+  if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
+  streamingMessage = null
+  busy.value = false
+  stopPending()
+}
+
 async function loadStatus() {
   try {
     const body = await api('/agent/status')
@@ -71,6 +82,51 @@ async function loadStatus() {
     // 顶栏的模型名跟着这里刷新，避免改完模型顶栏还是旧的
     window.dispatchEvent(new Event('cdc-agent-status-change'))
   } catch (e) { error.value = e.message }
+}
+
+async function loadProposals(id) {
+  try {
+    const list = await listProposals(id)
+    proposals.value = Array.isArray(list) ? list : []
+  } catch {
+    proposals.value = []
+  }
+}
+
+function proposalsOf(messageId) {
+  return proposals.value.filter(item => item.messageId === messageId)
+}
+
+async function confirmProposalById(id) {
+  busyProposalId.value = id
+  try {
+    const updated = await confirmProposal(id)
+    CdcMessage.success('已执行')
+    const current = currentId.value
+    if (current != null) await loadProposals(current)
+    // 通知看板编辑器刷新画布
+    let dashboardId = null
+    try { dashboardId = JSON.parse(updated?.resultJson || '{}').dashboardId } catch { /* 忽略 */ }
+    if (dashboardId) {
+      window.dispatchEvent(new CustomEvent('cdc-bi-dashboard-change', { detail: { dashboardId } }))
+    }
+  } catch (e) {
+    CdcMessage.error(e.message)
+    const current = currentId.value
+    if (current != null) await loadProposals(current)
+  } finally {
+    busyProposalId.value = null
+  }
+}
+
+async function rejectProposalById(id) {
+  try {
+    await rejectProposal(id)
+    const current = currentId.value
+    if (current != null) await loadProposals(current)
+  } catch (e) {
+    CdcMessage.error(e.message)
+  }
 }
 
 async function loadMessages(id) {
@@ -83,6 +139,7 @@ async function loadMessages(id) {
   try {
     const body = await api(`/agent/conversations/${id}/messages`)
     messages.value = body.messages || []
+    await loadProposals(id)
   } catch (e) {
     if (e.status === 404) {
       // 地址栏里的会话已不存在：退回「新对话」，不要弹一句看不懂的错误
@@ -152,10 +209,7 @@ async function runStream(assistantId, target) {
         if (!flushTimer) flushTimer = setTimeout(flushDelta, 40)
       },
       async onDone(payload) {
-        if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
-        streamingMessage = null
-        busy.value = false
-        stopPending()
+        finishStream()
         target.status = payload?.stopped ? 'STOPPED' : 'DONE'
         if (target.startedAt) target.elapsedMs = Date.now() - target.startedAt
         const id = activeConversationId ?? currentId.value
@@ -163,17 +217,31 @@ async function runStream(assistantId, target) {
         window.dispatchEvent(new Event('cdc-agent-chat-change'))
         // 用落库结果校准最终内容（token 统计、搜索结果等）
         if (id != null) await loadMessages(id)
+      },
+      // 生成失败（CLI 超时、模型报错等）后端会推 error 事件。
+      // 漏接它的话 SSE 会「正常结束」，计时器一直跑、消息卡在 STREAMING。
+      async onError(message) {
+        finishStream()
+        target.status = 'FAILED'
+        // 错误就地显示在消息气泡下方，不再用顶部全局红条重复提示
+        target.errorMessage = message
+        // 失败消息也要重新加载：带回落库的 searchJson（搜索 chip）、token 统计等字段。
+        // 否则「开了智能搜索却看不到搜索了几个网页」，会误以为搜索没生效。
+        const id = activeConversationId ?? currentId.value
+        if (id != null) await loadMessages(id)
       }
     })
+    // 兜底：万一 error 事件又没到（代理吞帧等），流结束时也别让计时器空转
+    if (target.status === 'STREAMING') {
+      finishStream()
+      target.status = 'FAILED'
+      target.errorMessage = '生成已结束但未收到结果，请重试'
+    }
   } catch (e) {
     if (e.name === 'AbortError') return
-    if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
-    streamingMessage = null
-    busy.value = false
-    stopPending()
+    finishStream()
     target.status = 'FAILED'
     target.errorMessage = e.message
-    error.value = e.message
   } finally {
     controller = null
   }
@@ -192,9 +260,24 @@ async function createConversation() {
 
 async function send(content, search = false, attachments = []) {
   if (busy.value) return
-  // POST 阶段包含联网搜索，可能几秒才有第一条消息；先给出可见反馈
+  // POST 阶段包含联网搜索，可能几秒才返回。先把问题气泡和助手占位插进去，
+  // 不要让用户输入后干等几秒才看到自己的问题——这是最直观的反馈。
   startPending()
   busy.value = true
+  const tempUserId = `pending-user-${Date.now()}`
+  const optimisticUser = {
+    id: tempUserId, role: 'user', content, status: 'DONE',
+    attachmentsJson: attachments.length ? JSON.stringify(attachments) : null,
+    createdAt: new Date().toISOString()
+  }
+  const optimisticAssistant = {
+    id: `pending-assistant-${Date.now()}`, role: 'assistant', content: '', status: 'STREAMING',
+    createdAt: new Date().toISOString()
+  }
+  messages.value.push(optimisticUser, optimisticAssistant)
+  stick.value = true
+  await nextTick()
+  scrollToBottom()
   try {
     let conversationId = currentId.value
     // 没有选中会话时直接发：先建一条，再把消息发进去，不用先点「新建对话」
@@ -220,23 +303,17 @@ async function send(content, search = false, attachments = []) {
       CdcMessage.info('本次未搜到网页，已按模型知识回答')
     }
     pendingPhase.value = 'connect'
-    messages.value.push({
-      id: sent.userMessageId, role: 'user', content, status: 'DONE',
-      attachmentsJson: attachments.length ? JSON.stringify(attachments) : null,
-      createdAt: new Date().toISOString()
-    })
-    const assistant = {
-      id: sent.assistantId, role: 'assistant', content: '', status: 'STREAMING',
-      createdAt: new Date().toISOString()
-    }
-    messages.value.push(assistant)
-    stick.value = true
-    await nextTick()
-    scrollToBottom()
-    // 必须拿 reactive 数组里的代理对象：直接改 push 进去的原始对象不会触发 Vue 更新，
-    // 用户就会看到「不流式，结束时一口气冒出来」
-    await runStream(sent.assistantId, messages.value[messages.value.length - 1])
+    // 回填乐观消息的真实 ID：SSE 要用真实 assistantId 订阅，落库校准时也要能对上
+    // 必须从数组里取回 reactive 代理对象：改原始对象的 status/content 不会触发 Vue 更新
+    const liveUser = messages.value.find(m => m.id === tempUserId)
+    const liveAssistant = messages.value.find(m => m.id === optimisticAssistant.id)
+    if (liveUser) liveUser.id = sent.userMessageId
+    if (liveAssistant) liveAssistant.id = sent.assistantId
+    await runStream(sent.assistantId, liveAssistant || optimisticAssistant)
   } catch (e) {
+    // POST 失败：撤掉乐观消息，别留一个永远转圈的空助手
+    const idx = messages.value.findIndex(m => m.id === tempUserId)
+    if (idx >= 0) messages.value.splice(idx, 2)
     stopPending()
     CdcMessage.error(e.message)
     error.value = e.message
@@ -326,7 +403,10 @@ onBeforeUnmount(() => {
             <h2>开始一段对话</h2>
             <p>提问、粘贴报错、让它写代码——代码块可以直接复制、下载或运行预览。</p>
           </div>
-          <MessageItem v-for="item in messages" :key="item.id" :message="item" @retry="retry" @search="openSearch"/>
+          <MessageItem v-for="item in messages" :key="item.id" :message="item"
+                       :proposals="proposalsOf(item.id)" :busy-proposal-id="busyProposalId"
+                       @retry="retry" @search="openSearch"
+                       @confirm-proposal="confirmProposalById" @reject-proposal="rejectProposalById"/>
           <div v-if="busy && !hasFirstToken" class="agent-pending">
             <Loader2 :size="12" class="agent-spin"/>
             <span>{{ pendingLabel }}</span>

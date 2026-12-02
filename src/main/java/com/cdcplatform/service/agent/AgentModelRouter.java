@@ -32,8 +32,16 @@ public class AgentModelRouter implements AgentModelClient {
     public OpenAiCompatibleClient.StreamResult stream(Config config, List<Map<String, Object>> messages,
                                                       Consumer<String> onDelta, Consumer<String> onReason,
                                                       List<Map<String, Object>> tools) throws Exception {
+        return stream(config, messages, onDelta, onReason, tools, null);
+    }
+
+    @Override
+    public OpenAiCompatibleClient.StreamResult stream(Config config, List<Map<String, Object>> messages,
+                                                      Consumer<String> onDelta, Consumer<String> onReason,
+                                                      List<Map<String, Object>> tools,
+                                                      AgentToolRegistry.AgentContext ctx) throws Exception {
         if (config != null && config.isCli()) {
-            return cli.stream(config, messages, onDelta, onReason, tools);
+            return cli.stream(config, messages, onDelta, onReason, tools, ctx);
         }
         return http.stream(config, messages, onDelta, onReason, tools);
     }

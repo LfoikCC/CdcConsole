@@ -116,11 +116,26 @@ const usedDatasetIds = computed(() => [...new Set(cards.value
   .map(card => Number(card.datasetId))
   .filter(id => Number.isFinite(id) && id > 0))])
 
-onMounted(load)
+/** 智能体确认提案后广播：当前看板被后台改过就重载；有未保存改动时只提示不覆盖。 */
+function onAgentDashboardChange(event) {
+  const changedId = event?.detail?.dashboardId
+  if (changedId == null || Number(changedId) !== Number(route.params.id)) return
+  if (dirty.value || saving.value) {
+    CdcMessage.info('看板已在后台更新，保存前请刷新')
+    return
+  }
+  load()
+}
+
+onMounted(() => {
+  load()
+  window.addEventListener('cdc-bi-dashboard-change', onAgentDashboardChange)
+})
 onBeforeUnmount(() => {
   clearTimeout(titleTimer)
   clearTimeout(autoSaveTimer)
   clearDashboardContext()
+  window.removeEventListener('cdc-bi-dashboard-change', onAgentDashboardChange)
 })
 
 /**

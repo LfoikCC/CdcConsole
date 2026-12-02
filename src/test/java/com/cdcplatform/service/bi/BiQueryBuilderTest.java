@@ -43,10 +43,10 @@ class BiQueryBuilderTest {
                         List.of(new Metric("amount", "SUM", "销售额"))), 5000);
 
         assertThat(plan.sql()).isEqualTo(
-                "SELECT `region` AS c0, SUM(`amount`) AS m0 FROM `CDC-SOURCE`.`Orders` GROUP BY `region` LIMIT 201");
+                "SELECT `region` AS c0, SUM(`amount`) AS m0 FROM `CDC-SOURCE`.`Orders` GROUP BY `region` LIMIT 5001");
         assertThat(plan.labels()).containsExactly("region", "销售额");
         assertThat(plan.params()).isEmpty();
-        assertThat(plan.limit()).isEqualTo(200);
+        assertThat(plan.limit()).isEqualTo(5000);
     }
 
     @Test
@@ -68,7 +68,7 @@ class BiQueryBuilderTest {
         var plan = builder.build(Source.table(DatabaseType.SQLSERVER, "dbo", "orders", COLUMNS),
                 CardConfig.of(List.of(), List.of(new Metric("amount", "MAX", null))), 5000);
 
-        assertThat(plan.sql()).endsWith(" ORDER BY m0 OFFSET 0 ROWS FETCH NEXT 201 ROWS ONLY");
+        assertThat(plan.sql()).endsWith(" ORDER BY m0 OFFSET 0 ROWS FETCH NEXT 5001 ROWS ONLY");
     }
 
     @Test
@@ -78,7 +78,7 @@ class BiQueryBuilderTest {
                 CardConfig.of(List.of(), List.of(new Metric("", "COUNT", null))), 5000);
 
         assertThat(plan.sql()).isEqualTo("SELECT COUNT(*) AS m0 FROM "
-                + "(SELECT * FROM `CDC-SOURCE`.Orders) src LIMIT 201");
+                + "(SELECT * FROM `CDC-SOURCE`.Orders) src LIMIT 5001");
         assertThat(plan.labels()).containsExactly("行数");
     }
 
@@ -99,7 +99,7 @@ class BiQueryBuilderTest {
 
         // 物理列是 C1/C2，写 "region" 会报 Column not found
         assertThat(plan.sql()).isEqualTo("SELECT \"C1\" AS c0, AVG(\"C2\") AS m0"
-                + " FROM \"DATASET_STORE\".\"DS_12_0\" GROUP BY \"C1\" LIMIT 201");
+                + " FROM \"DATASET_STORE\".\"DS_12_0\" GROUP BY \"C1\" LIMIT 5001");
         assertThat(plan.labels()).containsExactly("region", "均值");
     }
 
@@ -120,7 +120,7 @@ class BiQueryBuilderTest {
 
         // 别名只影响展示名，SQL 里还是按真实列分组
         assertThat(plan.sql()).isEqualTo(
-                "SELECT `region` AS c0, SUM(`amount`) AS m0 FROM `CDC-SOURCE`.`Orders` GROUP BY `region` LIMIT 201");
+                "SELECT `region` AS c0, SUM(`amount`) AS m0 FROM `CDC-SOURCE`.`Orders` GROUP BY `region` LIMIT 5001");
         assertThat(plan.labels()).containsExactly("区域", "求和(amount)");
     }
 
@@ -132,7 +132,7 @@ class BiQueryBuilderTest {
 
         // 无处理 = 原样取列；有维度时它必须进 GROUP BY，否则 SQL 直接报错
         assertThat(plan.sql()).isEqualTo("SELECT `region` AS c0, `status` AS c1, `amount` AS m0"
-                + " FROM `CDC-SOURCE`.`Orders` GROUP BY `region`, `status`, `amount` LIMIT 201");
+                + " FROM `CDC-SOURCE`.`Orders` GROUP BY `region`, `status`, `amount` LIMIT 5001");
         assertThat(plan.labels()).containsExactly("region", "状态", "金额");
     }
 
@@ -141,7 +141,7 @@ class BiQueryBuilderTest {
         var plan = builder.build(mysqlTable(),
                 CardConfig.of(List.of(), List.of(new Metric("amount", "NONE", null))), 5000);
 
-        assertThat(plan.sql()).isEqualTo("SELECT `amount` AS m0 FROM `CDC-SOURCE`.`Orders` LIMIT 201");
+        assertThat(plan.sql()).isEqualTo("SELECT `amount` AS m0 FROM `CDC-SOURCE`.`Orders` LIMIT 5001");
         assertThat(plan.labels()).containsExactly("amount");
     }
 
@@ -153,7 +153,7 @@ class BiQueryBuilderTest {
 
         var kpi = builder.build(mysqlTable(),
                 CardConfig.of(List.of(), List.of(new Metric("amount", "SUM", "总额"))), 5000);
-        assertThat(kpi.sql()).isEqualTo("SELECT SUM(`amount`) AS m0 FROM `CDC-SOURCE`.`Orders` LIMIT 201");
+        assertThat(kpi.sql()).isEqualTo("SELECT SUM(`amount`) AS m0 FROM `CDC-SOURCE`.`Orders` LIMIT 5001");
     }
 
     @Test
@@ -258,7 +258,7 @@ class BiQueryBuilderTest {
         var withBlank = builder.build(mysqlTable(),
                 new CardConfig(List.of(new Dimension("region")),
                         List.of(new Metric("amount", "SUM", null)),
-                        List.of(new Filter("status", "=", "")), null, 200), 5000);
+                        List.of(new Filter("status", "=", "")), null, null), 5000);
 
         assertThat(withBlank.sql()).isEqualTo(plan.sql());
         assertThat(withBlank.params()).isEmpty();
@@ -324,7 +324,7 @@ class BiQueryBuilderTest {
                 List.of(new Metric("客单价", "NONE", null))), 5000);
 
         assertThat(plan.sql()).isEqualTo(
-                "SELECT (SUM(\"C2\") / COUNT(\"C1\")) AS m0 FROM \"PUBLIC\".\"DS_1\" LIMIT 201");
+                "SELECT (SUM(\"C2\") / COUNT(\"C1\")) AS m0 FROM \"PUBLIC\".\"DS_1\" LIMIT 5001");
     }
 
     @Test
@@ -355,5 +355,34 @@ class BiQueryBuilderTest {
                 List.of(new Computed("region", "TEXT", "{status}"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("重名");
+    }
+
+    @Test
+    void missingLimitMeansNoTruncation() {
+        Map<String, Object> raw = new java.util.LinkedHashMap<>();
+        raw.put("dimensions", List.of(Map.of("column", "region")));
+        raw.put("metrics", List.of(Map.of("column", "amount", "agg", "SUM")));
+        CardConfig config = CardConfig.parse(raw);
+
+        // 关键回归：以前缺失的 limit 被解析成 0，查询变成 LIMIT 1，整张图只剩一行
+        assertThat(config.limit()).isNull();
+        assertThat(builder.build(mysqlTable(), config, 5000).limit()).isEqualTo(5000);
+    }
+
+    @Test
+    void zeroLimitIsTreatedAsUnlimited() {
+        Map<String, Object> raw = new java.util.LinkedHashMap<>();
+        raw.put("limit", 0);
+        assertThat(CardConfig.parse(raw).limit()).isNull();
+    }
+
+    @Test
+    void explicitLimitStillApplies() {
+        Map<String, Object> raw = new java.util.LinkedHashMap<>();
+        raw.put("dimensions", List.of(Map.of("column", "region")));
+        raw.put("metrics", List.of(Map.of("column", "amount", "agg", "SUM")));
+        raw.put("limit", 30);
+        assertThat(CardConfig.parse(raw).limit()).isEqualTo(30);
+        assertThat(builder.build(mysqlTable(), CardConfig.parse(raw), 5000).limit()).isEqualTo(30);
     }
 }

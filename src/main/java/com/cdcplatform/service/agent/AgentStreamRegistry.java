@@ -29,6 +29,7 @@ public class AgentStreamRegistry {
         final List<Map<String, Object>> toolEvents = new ArrayList<>();
         final List<SseEmitter> subscribers = new ArrayList<>();
         boolean finished;
+        long finishedAt;
         String endEvent;
         String endData;
     }
@@ -119,6 +120,7 @@ public class AgentStreamRegistry {
         Session session = sessions.computeIfAbsent(messageId, key -> new Session());
         synchronized (session) {
             session.finished = true;
+            session.finishedAt = System.currentTimeMillis();
             session.endEvent = event;
             try {
                 session.endData = json.writeValueAsString(payload);
@@ -152,6 +154,18 @@ public class AgentStreamRegistry {
 
     private void removeFrom(Session session, SseEmitter emitter) {
         session.subscribers.remove(emitter);
+    }
+
+    /** 已完成超过 30 分钟的 session 释放掉，避免内存随会话数无限增长。 */
+    @Scheduled(fixedDelay = 600_000)
+    public void cleanupFinished() {
+        long cutoff = System.currentTimeMillis() - 30 * 60 * 1000L;
+        sessions.entrySet().removeIf(entry -> {
+            Session session = entry.getValue();
+            synchronized (session) {
+                return session.finished && session.finishedAt > 0 && session.finishedAt < cutoff;
+            }
+        });
     }
 
     /** 每 15 秒心跳：长时间没 delta 时防止反向代理掐断连接。 */

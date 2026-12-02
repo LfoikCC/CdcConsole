@@ -8,6 +8,7 @@ import { Bot, Globe, History, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Shar
 import { api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../ui/feedback'
 import MessageItem from './MessageItem.vue'
+import { listProposals, confirmProposal, rejectProposal } from '../../agent/proposals'
 import Composer from './Composer.vue'
 import { streamMessage } from '../../agent/stream'
 import { pageContext } from '../../agent/pageContext'
@@ -23,6 +24,8 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 
 const messages = ref([])
+const proposals = ref([])
+const busyProposalId = ref(null)
 const conversationId = ref(null)
 const busy = ref(false)
 const error = ref('')
@@ -298,11 +301,54 @@ async function loadStatus() {
   } catch (e) { error.value = e.message }
 }
 
+async function loadProposals() {
+  if (!conversationId.value) { proposals.value = []; return }
+  try {
+    const list = await listProposals(conversationId.value)
+    proposals.value = Array.isArray(list) ? list : []
+  } catch {
+    proposals.value = []
+  }
+}
+
+function proposalsOf(messageId) {
+  return proposals.value.filter(item => item.messageId === messageId)
+}
+
+async function confirmProposalById(id) {
+  busyProposalId.value = id
+  try {
+    const updated = await confirmProposal(id)
+    CdcMessage.success('已执行')
+    await loadProposals()
+    let dashboardId = null
+    try { dashboardId = JSON.parse(updated?.resultJson || '{}').dashboardId } catch { /* 忽略 */ }
+    if (dashboardId) {
+      window.dispatchEvent(new CustomEvent('cdc-bi-dashboard-change', { detail: { dashboardId } }))
+    }
+  } catch (e) {
+    CdcMessage.error(e.message)
+    await loadProposals()
+  } finally {
+    busyProposalId.value = null
+  }
+}
+
+async function rejectProposalById(id) {
+  try {
+    await rejectProposal(id)
+    await loadProposals()
+  } catch (e) {
+    CdcMessage.error(e.message)
+  }
+}
+
 async function loadMessages() {
   if (!conversationId.value) return
   try {
     const body = await api(`/agent/conversations/${conversationId.value}/messages`)
     messages.value = body.messages || []
+    await loadProposals()
   } catch (e) {
     // 历史读不到多半是会话已被删：清掉本地 ID，避免之后每次发送都 404
     if (e.status === 404) resetConversation()
@@ -579,7 +625,9 @@ onBeforeUnmount(() => {
           <button v-for="text in suggestions" :key="text" type="button" @click="send(text)">{{ text }}</button>
         </div>
       </div>
-      <MessageItem v-for="item in messages" :key="item.id" :message="item"/>
+      <MessageItem v-for="item in messages" :key="item.id" :message="item"
+                   :proposals="proposalsOf(item.id)" :busy-proposal-id="busyProposalId"
+                   @confirm-proposal="confirmProposalById" @reject-proposal="rejectProposalById"/>
       <!-- 进度与错误独立于 messages：搜索/等 POST 返回时还没有消息，也必须看得见 -->
       <div v-if="busy && !hasFirstToken" class="agent-float-pending">
         <Loader2 :size="12" class="agent-spin"/>

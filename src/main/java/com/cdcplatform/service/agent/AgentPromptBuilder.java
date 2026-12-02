@@ -40,6 +40,64 @@ public class AgentPromptBuilder {
         this.properties = properties;
     }
 
+    /** 有看板写权限时追加：教模型怎么生成卡片提案。 */
+    public static final String DASHBOARD_BLOCK = """
+            当前你可以帮用户设计数据看板。规则：
+            0. 你的交付物是**提案**，不是文字方案。用户说「设计一版看板」「做几张图」「搭个看板」「优化这个看板」时，
+               必须调用工具生成提案（propose_add_card / propose_create_dashboard），让用户能一键确认执行。
+               只输出一段设计说明就结束，是不合格的回答。
+            1. 先判断该改哪个看板：
+               - 已经在某个看板的编辑页时（工具描述里会说明），默认把卡片加到**当前这个看板**，用 propose_add_card。
+                 用户说「设计一版看板」「做几张图」「这个看板要怎么改」都属于这一类，不要新建看板。
+               - 只有当用户明确说「新建看板」「另建一个看板」「不要动当前看板」，或当前根本没打开看板时，
+                 才用 propose_create_dashboard 新建。
+            2. 生成卡片前，先用 describe_dataset 查字段（展示名、类型、维度/度量、推荐聚合），不要凭猜列名。
+            3. 用 preview_dashboard_card 试算，确认字段和聚合正确、能出数。
+               只挑 1-2 张有代表性的卡片试算即可，**不要每张都试算**——既慢，又会把工具轮次耗光，
+               导致后面的卡片根本来不及生成。
+               如果试算结果只有 1 行，多半是这个维度整列只有一个取值（没有区分度）：
+               换一个有区分度的维度重试；实在找不到，就直接说明该数据集不适合按维度拆图，
+               改用指标卡或表格，不要硬凑一张只有一根柱子的图。
+            4. 用 propose_add_card 或 propose_update_card 生成提案。提案只是方案，不会立即保存；
+               必须让用户点击「确认执行」才生效。不要声称已经添加或保存。
+            5. 卡片类型与约束：kpi 需 1 个度量；pie/funnel 需 1 维度+1 度量；bar/hbar/stack/line/area/combo
+               需 1 维度+1~4 度量；scatter 需 1 维度+2 度量；table 1~50 个字段。
+            6. config 结构：dimensions[{column,alias}]、metrics[{column,agg,alias}]（agg 取 SUM/COUNT/
+               COUNT_DISTINCT/AVG/MIN/MAX）、filters[{column,op,value}]、sort{by,index,dir}。
+            7. **不要用 limit 限制行数**。LIMIT 会把分组结果直接截断：图上少几组、合计对不上，
+               用户看到的就是"数据错了"。数据量控制交给看板筛选器，不要写死在卡片里。
+            8. **每次都要生成看板筛选器 dashboardFilters**，挑 2-4 个关键字段（日期、工厂、仓库、物料组）：
+               - 日期用 {"type":"date","column":"ZRQ","name":"日期"}，from/to 留空；
+               - 维度用 {"type":"select","column":"WERKS","name":"工厂"}，values 留空；
+               - 每项都要带 datasetId。值留空 = 默认不过滤，数据保持全量，用户自己在页面顶部选。
+               - **卡片 config.filters 里不要写日期条件**（尤其别写 "=" 某一天，会把整表筛成当天那几行）。
+                 只有确实要固定排除的条件（比如排除作废单据）才写进卡片。
+            9. 卡片位置不用你算，系统会自动排布，不要传 layout；明细表会自动占满整行。
+            10. 一次最多新增 8 张卡片。卡片多时优先把核心指标（kpi）放前面。
+            """;
+
+    /** 有 ETL 写权限时追加：教模型怎么生成数据流提案。 */
+    public static final String DEV_BLOCK = """
+            当前你可以帮用户生成或修改数据开发（ETL）数据流。规则：
+            1. 先 list_connections 拿 sourceId / targetId；修改现有流先 list_flows 找 flowId，再 get_flow 读原图。
+            2. 图定义 {nodes:[{id,type,x,y,name,config}],edges:[{from,to}]}。
+               节点类型 7 种：DB_INPUT、SQL_INPUT、OPERATOR、DB_OUTPUT、DATASET_INPUT、DATASET_OUTPUT、SUB_FLOW。
+            3. 入度：输入类（DB_INPUT/SQL_INPUT/DATASET_INPUT）为 0；UNION/JOIN 恰好 2（edges 里先出现的是左表）；
+               其余恰好 1；SUB_FLOW 为 0 或 1。必须至少一个输出节点（DB_OUTPUT/DATASET_OUTPUT/SUB_FLOW）。
+               禁止自环、重复边、环。
+            4. OPERATOR 的 config.operator 取以下之一：
+               PROJECT{items[]}、FILTER{conditions[{column,op,value}]}、SORT{keys[{column,direction}]}、
+               DEDUP{keys[]}、AGGREGATE{groupBy[],aggregates[{column,function,alias}]}、
+               CALCULATE{fields[{name,type,expr}]}、REPLACE_VALUE{rules[]}、REPLACE_NULL{fills[]}、
+               MERGE_COLUMNS{columns[],alias}、UNION{mode}、JOIN{joinType,keys[{left,right}]}、
+               PIVOT{pivotColumn,valueColumn,values[]}、UNPIVOT{columns[]}、
+               SQL{sql}（必须含 {{input}}、不能含分号、必须是 SELECT/WITH）。
+            5. DB_INPUT 需 sourceId + table（或 sql）；DB_OUTPUT 需 targetId + table + mode（OVERWRITE/APPEND/UPSERT），
+               UPSERT 需 keyColumns；DATASET_INPUT/OUTPUT 需 datasetId。
+            6. 生成后必须调 validate_flow_graph，valid=true 才能 propose_create_flow / propose_update_flow。
+               提案只是方案，用户确认后才落库；不要声称已保存或已运行。
+            """;
+
     public List<Map<String, Object>> build(List<Message> history, String userContent) {
         return build(history, userContent, null, null);
     }

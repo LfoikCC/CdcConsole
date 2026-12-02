@@ -159,6 +159,18 @@ public class AgentRepository {
                 .param("id", id).param("json", json == null ? "" : json).update();
     }
 
+    /** 工具调用过程落库：刷新页面后仍能看到「调用了哪些工具、生成了哪些提案」。 */
+    public void saveTools(long id, String json) {
+        jdbc.sql("UPDATE agent_message SET tool_json = :json WHERE id = :id")
+                .param("id", id).param("json", json == null ? "" : json).update();
+    }
+
+    /** 页面上下文落库：重试/重生成时还原看板、模式与搜索开关。 */
+    public void saveContext(long id, String json) {
+        jdbc.sql("UPDATE agent_message SET context_json = :json WHERE id = :id")
+                .param("id", id).param("json", json == null ? "" : json).update();
+    }
+
     /** 服务重启后内存里的流全丢了：把残留的 STREAMING 标成失败，让前端提示重试。 */
     public int markStaleStreamingFailed() {
         return jdbc.sql("""
@@ -182,7 +194,8 @@ public class AgentRepository {
                 rs.getObject("created_at", java.time.OffsetDateTime.class),
                 rs.getObject("completed_at", java.time.OffsetDateTime.class),
                 rs.getString("reasoning"), rs.getString("search_json"),
-                rs.getString("attachments_json"));
+                rs.getString("attachments_json"), rs.getString("tool_json"),
+                rs.getString("context_json"));
     }
 
     // ------------------------------------------------------------ attachments

@@ -1,5 +1,6 @@
 package com.cdcplatform.service.agent;
 
+import com.cdcplatform.config.AgentProperties;
 import com.cdcplatform.model.agent.AgentModels.Config;
 import com.cdcplatform.model.agent.AgentModels.Conversation;
 import com.cdcplatform.model.agent.AgentModels.Message;
@@ -33,6 +34,8 @@ public class AgentChatService {
     private final AgentSearchService search;
     private final AgentAttachmentService attachments;
     private final AgentToolRegistry tools;
+    private final AgentMcpContextStore mcpContexts;
+    private final AgentProperties properties;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final Set<Long> cancelled = ConcurrentHashMap.newKeySet();
     /** 共享的虚拟线程池：每条消息 new 一个 executor 会泄漏线程factory。 */
@@ -42,7 +45,9 @@ public class AgentChatService {
     public AgentChatService(AgentRepository repo, AgentPromptBuilder prompts,
                             AgentModelClient client, AgentStreamRegistry registry,
                             AgentSearchService search, AgentAttachmentService attachments,
-                            AgentToolRegistry tools, com.fasterxml.jackson.databind.ObjectMapper json) {
+                            AgentToolRegistry tools, AgentMcpContextStore mcpContexts,
+                            AgentProperties properties,
+                            com.fasterxml.jackson.databind.ObjectMapper json) {
         this.repo = repo;
         this.prompts = prompts;
         this.client = client;
@@ -50,6 +55,8 @@ public class AgentChatService {
         this.search = search;
         this.attachments = attachments;
         this.tools = tools;
+        this.mcpContexts = mcpContexts;
+        this.properties = properties;
         this.json = json;
     }
 
@@ -83,16 +90,11 @@ public class AgentChatService {
         requireConfigured(config);
         if (repo.hasStreaming(conversationId)) throw new IllegalStateException("当前会话还有一条回复正在生成");
 
-        // 搜索失败也要让模型知道：返回空列表时状态是 FAILED/EMPTY，提示词会明确说明没查到资料
-        com.cdcplatform.service.agent.search.SearchOutcome searchOutcome = useSearch
-                ? search.searchWithStatus(text.isBlank() ? (attachmentIds == null ? "" : "附件") : text)
-                : null;
-        List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources =
-                (searchOutcome == null || searchOutcome.results().isEmpty()) ? null : searchOutcome.results();
-        com.cdcplatform.model.agent.AgentModels.SearchStatus searchStatus =
-                searchOutcome == null ? null : searchOutcome.status();
-        String searchDetail = searchOutcome == null || searchOutcome.errors().isEmpty()
-                ? null : String.join("；", searchOutcome.errors());
+        // 联网搜索改为 MCP 工具：不再在发送时强制预搜，而是把「允许搜索」交给模型按需决定。
+        // 搜索结果在 generate() 结束后从 MCP 上下文收集落库。
+        List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources = null;
+        com.cdcplatform.model.agent.AgentModels.SearchStatus searchStatus = null;
+        String searchDetail = null;
 
         // 附件拼成多模态 content；图片走 data URL，文本类抽内容
         List<Map<String, Object>> parts = attachments.contentParts(text, attachmentIds, ownerId);
@@ -121,20 +123,25 @@ public class AgentChatService {
             catch (Exception ignored) { /* 存不下来不影响对话本身 */ }
         }
         repo.insertMessage(assistantId, conversationId, "assistant", "", "STREAMING", config.model());
-        if (sources != null) {
-            try {
-                repo.saveSearch(assistantId, json.writeValueAsString(
-                        new com.cdcplatform.model.agent.AgentModels.SearchPayload(text, sources,
-                                searchStatus == null ? null : searchStatus.name())));
-            } catch (Exception ignored) { /* 存不下来不影响回答本身 */ }
+        // 把「是否允许联网搜索」和消息 ID 注入上下文：MCP 工具据此提供 web_search，
+        // 搜索结果按 assistantId 收集，生成结束后落库展示。
+        if (ctx == null) {
+            ctx = new AgentToolRegistry.AgentContext(ownerId, null, null, useSearch, assistantId,
+                    conversationId, null, null);
+        } else {
+            ctx = ctx.withAssistant(assistantId);
+            if (useSearch && !ctx.allowSearch()) {
+                ctx = new AgentToolRegistry.AgentContext(ctx.ownerId(), ctx.dashboardId(),
+                        ctx.mode(), true, assistantId, ctx.conversationId(), ctx.role(), ctx.username());
+            }
         }
         cancelled.remove(assistantId);
         generate(assistantId, conversationId, history, text.isBlank() ? "请查看我发送的附件" : text,
                 config, sources, parts, ctx, searchStatus, searchDetail);
-        return new SentMessage(conversationId, userId, assistantId, useSearch && sources == null, searchStatus);
+        return new SentMessage(conversationId, userId, assistantId, false, searchStatus);
     }
 
-    public long regenerate(long ownerId, long assistantId) {
+    public long regenerate(long ownerId, long assistantId, String role, String username) {
         Message old = requireMessage(assistantId, ownerId);
         if (!"assistant".equals(old.role())) throw new IllegalArgumentException("只能重生成助手消息");
         Config config = repo.config();
@@ -165,8 +172,23 @@ public class AgentChatService {
         long newId = repo.nextId();
         repo.insertMessage(newId, old.conversationId(), "assistant", "", "STREAMING", config.model());
         if (sources != null) repo.saveSearch(newId, old.searchJson());
+        // 从落库的页面上下文还原看板/模式/搜索开关；角色用当前会话重取，权限降级立即生效
+        Long dashboardId = null;
+        String mode = null;
+        boolean allowSearch = false;
+        if (old.contextJson() != null && !old.contextJson().isBlank()) {
+            try {
+                JsonNode saved = json.readTree(old.contextJson());
+                if (saved.hasNonNull("dashboardId")) dashboardId = saved.get("dashboardId").asLong();
+                if (saved.hasNonNull("mode")) mode = saved.get("mode").asText();
+                allowSearch = saved.path("allowSearch").asBoolean(false);
+            } catch (Exception ignored) { }
+        }
+        AgentToolRegistry.AgentContext ctx = new AgentToolRegistry.AgentContext(
+                ownerId, dashboardId, mode, allowSearch, 0L, old.conversationId(), role, username)
+                .withAssistant(newId);
         cancelled.remove(newId);
-        generate(newId, old.conversationId(), history, lastUser.content(), config, sources, null, null,
+        generate(newId, old.conversationId(), history, lastUser.content(), config, sources, null, ctx,
                 searchStatus, searchDetail);
         return newId;
     }
@@ -176,15 +198,6 @@ public class AgentChatService {
         if (!"STREAMING".equals(message.status())) return;
         cancelled.add(messageId);
     }
-
-    private static final int MAX_TOOL_ROUNDS = 3;
-
-    /** CLI 通道用不了工具，先讲清楚，避免模型假装查过或只吐一个 tool_use。 */
-    private static final String CLI_NO_TOOLS = """
-            当前通道不能调用任何工具。遇到需要查询看板、卡片或具体数值的问题，
-            请直接说明需要切换到支持工具调用的模型（系统设置 → 智能体 → 选 API 类型的模型），
-            不要声称已经查询，也不要编造数字。其余问题正常回答。
-            """;
 
     private void generate(long assistantId, long conversationId, List<Message> history,
                           String userContent, Config config,
@@ -197,14 +210,30 @@ public class AgentChatService {
         GENERATORS.submit(() -> {
             StringBuilder buffer = new StringBuilder();
             StringBuilder reasoning = new StringBuilder();
+            // HTTP 通道的工具调用事件，结束时落库；CLI 通道的工具在子进程内，靠提案表回溯
+            List<Map<String, Object>> toolLog = new ArrayList<>();
             try {
                 var messages = prompts.build(history, userContent, sources, contentParts,
                         searchStatus, searchDetail);
-                if (config.isCli()) {
-                    // CLI 通道禁用了工具：不说明白，模型会尝试调用并只输出 tool_use，界面上就是一片空白
-                    messages.add(Map.of("role", "system", "content", CLI_NO_TOOLS));
+                if (ctx != null && ctx.canCreateDashboard()) {
+                    messages.add(Map.of("role", "system", "content", AgentPromptBuilder.DASHBOARD_BLOCK));
+                    // 模型不知道真实日期，写时间范围筛选时会瞎编年份，这里直接告诉它
+                    messages.add(Map.of("role", "system", "content",
+                            "今天是 " + java.time.LocalDate.now()
+                                    + "。写日期筛选时按这个日期推算，例如最近 90 天、本月、今年。"));
+                    if (ctx.hasDashboard()) {
+                        // 有看板上下文时把 ID 摆到提示词里，避免模型把「设计一版看板」理解成新建
+                        messages.add(Map.of("role", "system", "content",
+                                "当前打开的是看板 ID " + ctx.dashboardId()
+                                        + "。除非用户明确要求新建一个独立看板，否则所有卡片都加到它上面。"));
+                    }
                 }
-                var specs = tools.specs();
+                if (ctx != null && ctx.canWriteDev()) {
+                    messages.add(Map.of("role", "system", "content", AgentPromptBuilder.DEV_BLOCK));
+                }
+                var specs = tools.specs(ctx);
+                // CLI 通道：ctx 通过一次性 token 传给 MCP 端点；工具闭环在 CLI 进程内完成。
+                // HTTP 通道：仍走下面的 function calling 循环。
                 var result = client.stream(config, messages, text -> {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     buffer.append(text);
@@ -213,11 +242,11 @@ public class AgentChatService {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     reasoning.append(text);
                     registry.reason(assistantId, text);
-                }, specs);
+                }, specs, ctx);
 
                 // function calling 闭环：模型要查数据 → 本地执行工具 → role:tool 回灌 → 再生成
                 Map<String, Integer> repeats = new java.util.HashMap<>();
-                for (int round = 0; round < MAX_TOOL_ROUNDS && !result.toolCalls().isEmpty(); round += 1) {
+                for (int round = 0; round < properties.getMaxToolRounds() && !result.toolCalls().isEmpty(); round += 1) {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     Map<String, Object> assistantWithTools = new LinkedHashMap<>();
                     assistantWithTools.put("role", "assistant");
@@ -248,16 +277,37 @@ public class AgentChatService {
                         start.put("args", args);
                         start.put("status", "start");
                         registry.tool(assistantId, start);
-                        var outcome = times > 2
+                        toolLog.add(start);
+                        // 只对只读工具做重复调用防抖：写提案「再建一张同样的卡」是合法需求
+                        boolean readTool = AgentToolRegistry.kindOf(call.name())
+                                == AgentToolRegistry.ToolKind.READ;
+                        var outcome = (readTool && times > 2)
                                 ? new AgentToolRegistry.ToolResult("{\"error\":\"同一查询重复调用过多\"}", 0, "重复调用")
                                 : tools.execute(call.name(), args, ctx);
+                        // HTTP 通道的 web_search 也收集进 store，统一由 finally 落库展示来源
+                        if ("web_search".equals(call.name()) && outcome.error() == null) {
+                            try {
+                                JsonNode parsed = json.readTree(outcome.content());
+                                List<com.cdcplatform.model.agent.AgentModels.SearchResult> collected = new ArrayList<>();
+                                for (JsonNode item : parsed.path("results")) {
+                                    collected.add(new com.cdcplatform.model.agent.AgentModels.SearchResult(
+                                            item.path("title").asText(""), item.path("url").asText(""),
+                                            item.path("snippet").asText(""), null, null, null));
+                                }
+                                mcpContexts.collectSearch(assistantId,
+                                        args.path("query").asText(""), collected);
+                            } catch (Exception ignored) { }
+                        }
                         Map<String, Object> end = new LinkedHashMap<>();
                         end.put("name", call.name());
                         end.put("args", args);
                         end.put("status", "end");
                         end.put("rowCount", outcome.rowCount());
+                        if (outcome.proposalId() != null) end.put("proposalId", outcome.proposalId());
+                        if (outcome.needsConfirm()) end.put("needsConfirm", true);
                         if (outcome.error() != null) end.put("error", outcome.error());
                         registry.tool(assistantId, end);
+                        toolLog.add(end);
 
                         Map<String, Object> toolMessage = new LinkedHashMap<>();
                         toolMessage.put("role", "tool");
@@ -273,14 +323,12 @@ public class AgentChatService {
                         if (cancelled.contains(assistantId)) throw new StopGeneration();
                         reasoning.append(text);
                         registry.reason(assistantId, text);
-                    }, specs);
+                    }, specs, ctx);
                 }
 
                 if (buffer.length() == 0 && reasoning.length() == 0) {
                     // 空回答不要静默存成 DONE：界面上看着就是「卡了半天没反应」
-                    throw new IllegalStateException(config.isCli()
-                            ? "模型没有返回内容。当前通道不支持看板数据查询，需要具体数值请切换到 API 类型的模型。"
-                            : "模型没有返回内容，请重试或更换模型。");
+                    throw new IllegalStateException("模型没有返回内容，请重试或更换模型。");
                 }
                 repo.finishMessage(assistantId, buffer.toString(), "DONE", null,
                         result.promptTokens(), result.completionTokens(), result.totalTokens(),
@@ -301,6 +349,34 @@ public class AgentChatService {
                         reasoning.toString());
                 registry.error(assistantId, message);
             } finally {
+                // 按需搜索的结果在 MCP 工具里收集，生成结束后落库 + 推给前端展示来源 chip
+                try {
+                    var collected = mcpContexts.drainSearches(assistantId);
+                    if (collected != null && !collected.results().isEmpty()) {
+                        repo.saveSearch(assistantId, json.writeValueAsString(
+                                new com.cdcplatform.model.agent.AgentModels.SearchPayload(
+                                        collected.query(), collected.results(),
+                                        com.cdcplatform.model.agent.AgentModels.SearchStatus.OK.name())));
+                        Map<String, Object> toolEvent = new LinkedHashMap<>();
+                        toolEvent.put("name", "web_search");
+                        toolEvent.put("status", "end");
+                        toolEvent.put("rowCount", collected.results().size());
+                        toolEvent.put("query", collected.query());
+                        registry.tool(assistantId, toolEvent);
+                        toolLog.add(toolEvent);
+                    }
+                } catch (Exception ignored) { /* 落库失败不影响回答本身 */ }
+                // 工具事件与页面上下文落库：刷新后仍能看到工具卡片，重试时能还原上下文
+                try {
+                    if (!toolLog.isEmpty()) repo.saveTools(assistantId, json.writeValueAsString(toolLog));
+                    if (ctx != null) {
+                        Map<String, Object> ctxMap = new LinkedHashMap<>();
+                        ctxMap.put("dashboardId", ctx.dashboardId());
+                        ctxMap.put("mode", ctx.mode());
+                        ctxMap.put("allowSearch", ctx.allowSearch());
+                        repo.saveContext(assistantId, json.writeValueAsString(ctxMap));
+                    }
+                } catch (Exception ignored) { }
                 cancelled.remove(assistantId);
             }
         });

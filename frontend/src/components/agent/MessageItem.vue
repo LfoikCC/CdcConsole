@@ -3,9 +3,37 @@
 import { computed, ref, watch } from 'vue'
 import { AlertCircle, Brain, ChevronDown, Globe, RotateCw } from 'lucide-vue-next'
 import MarkdownView from './MarkdownView.vue'
+import ProposalCard from './ProposalCard.vue'
 
-const props = defineProps({ message: { type: Object, required: true } })
-const emit = defineEmits(['retry', 'search'])
+const props = defineProps({
+  message: { type: Object, required: true },
+  proposals: { type: Array, default: () => [] },
+  busyProposalId: { type: [Number, String], default: null }
+})
+const emit = defineEmits(['retry', 'search', 'confirm-proposal', 'reject-proposal'])
+
+const TOOL_LABELS = {
+  web_search: '联网搜索',
+  get_dashboard_context: '读取看板',
+  query_card_data: '查询卡片数据',
+  aggregate_card_data: '聚合查询',
+  list_datasets: '列出数据集',
+  describe_dataset: '查看数据集字段',
+  preview_dashboard_card: '试算卡片',
+  propose_add_card: '生成新增卡片方案',
+  propose_update_card: '生成修改卡片方案',
+  propose_create_dashboard: '生成新建看板方案'
+}
+const tools = computed(() => {
+  if (!props.message.toolJson) return []
+  try {
+    const parsed = JSON.parse(props.message.toolJson)
+    return Array.isArray(parsed) ? parsed.filter(item => item.status === 'end') : []
+  } catch { return [] }
+})
+function toolLabel(item) {
+  return TOOL_LABELS[item.name] || item.name
+}
 
 const attachments = computed(() => {
   if (!props.message.attachmentsJson) return []
@@ -77,6 +105,16 @@ const elapsed = computed(() => {
                 @click="emit('search', searchPayload)">
           <Globe :size="12"/>搜索了 {{ searchPayload.results.length }} 个网页
         </button>
+        <ProposalCard v-for="proposal in proposals" :key="proposal.id" :proposal="proposal"
+                      :busy="busyProposalId === proposal.id"
+                      @confirm="emit('confirm-proposal', $event)"
+                      @reject="emit('reject-proposal', $event)"/>
+        <details v-if="tools.length" class="agent-tools">
+          <summary>调用了 {{ tools.length }} 次工具</summary>
+          <div v-for="(item, index) in tools" :key="index" class="agent-tool-row">
+            {{ toolLabel(item) }}<span v-if="item.rowCount"> · {{ item.rowCount }} 行</span>
+          </div>
+        </details>
         <div v-if="message.status === 'FAILED'" class="agent-message-error">
           <AlertCircle :size="12"/>
           <span>{{ message.errorMessage || '生成失败' }}</span>

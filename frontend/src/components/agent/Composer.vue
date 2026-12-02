@@ -96,6 +96,7 @@ function isImage(item) { return !!item.contentType && item.contentType.startsWit
     <div class="agent-composer-foot">
       <button v-if="searchConfigured" type="button" class="agent-search-toggle"
               :class="{ 'is-active': searchOn }" :aria-pressed="searchOn"
+              :title="searchOn ? '已开启：模型需要时会自行联网搜索' : '已关闭：模型不会联网搜索'"
               @click="searchOn = !searchOn">
         <Globe :size="13"/>智能搜索
       </button>

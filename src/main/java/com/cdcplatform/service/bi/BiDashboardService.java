@@ -454,71 +454,34 @@ public class BiDashboardService {
 
     // ------------------------------------------------------------ internals
 
+    /** 提案用：读草稿版本与卡片（管理员视角、不取发布快照）。 */
+    public Detail draft(long dashboardId) {
+        return detail(dashboardId, true, false);
+    }
+
+    /** 提案/预览用：试算单张卡（只看卡片自身配置），不落库。 */
+    public BiQueryService.Result previewCard(long dashboardId, BiCard card) {
+        return queryService.query(card.datasetId(), CardConfig.parse(card.config()));
+    }
+
     private void requireVisible(BiDashboard dashboard, boolean admin) {
         if (!admin && !"PUBLISHED".equals(dashboard.status())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "看板尚未发布");
         }
     }
 
+    /** 校验规则统一在 {@link BiCardRules}，这里只补"数据集必须存在"这一条查库检查。 */
     private void validateCards(List<BiCard> cards) {
         if (cards.size() > props.getMaxCardsPerDashboard()) {
             throw new IllegalArgumentException("一个看板最多 " + props.getMaxCardsPerDashboard() + " 张卡片");
         }
         for (BiCard card : cards) {
-            String type = card.type() == null ? "" : card.type().trim().toLowerCase(Locale.ROOT);
-            if (!TYPES.contains(type)) {
-                throw new IllegalArgumentException("未知的卡片类型：" + card.type());
+            String type = BiCardRules.normalizedType(card);
+            if (!"text".equals(type) && card.datasetId() != null) {
+                datasets.dataset(card.datasetId());
             }
-            if (card.x() < 0 || card.y() < 0 || card.w() < 1 || card.w() > 12 || card.h() < 1 || card.h() > 40) {
-                throw new IllegalArgumentException("卡片「" + title(card) + "」的布局超出范围");
-            }
-            if (card.x() + card.w() > 12) {
-                throw new IllegalArgumentException("卡片「" + title(card) + "」宽度超出 12 列网格");
-            }
-            if ("text".equals(type)) {
-                continue;
-            }
-            if (card.datasetId() == null) {
-                throw new IllegalArgumentException("卡片「" + title(card) + "」还没有选择数据集");
-            }
-            datasets.dataset(card.datasetId());
-            CardConfig config = CardConfig.parse(card.config());
-            int dimensions = config.dimensions().size();
-            int metrics = config.metrics().size();
-            switch (type) {
-                case "kpi" -> {
-                    if (metrics != 1) {
-                        throw new IllegalArgumentException("指标卡「" + title(card) + "」需要一个度量");
-                    }
-                }
-                case "pie", "funnel" -> {
-                    if (dimensions != 1 || metrics != 1) {
-                        throw new IllegalArgumentException("图「" + title(card) + "」需要一个维度和一个度量");
-                    }
-                }
-                case "bar", "hbar", "stack", "line", "area", "combo" -> {
-                    if (dimensions != 1 || metrics < 1 || metrics > 4) {
-                        throw new IllegalArgumentException("图「" + title(card) + "」需要一个维度和 1-4 个度量");
-                    }
-                }
-                case "scatter" -> {
-                    // 两个度量分别当 x / y，维度只用来给数据点打标签
-                    if (dimensions != 1 || metrics != 2) {
-                        throw new IllegalArgumentException("散点图「" + title(card) + "」需要一个维度和两个度量");
-                    }
-                }
-                case "table" -> {
-                    if (dimensions + metrics == 0) {
-                        throw new IllegalArgumentException("表格「" + title(card) + "」至少要选一个字段");
-                    }
-                    // 宽表按「总字段数」限，维度多还是度量多由用户自己权衡
-                    if (dimensions + metrics > MAX_TABLE_FIELDS) {
-                        throw new IllegalArgumentException("表格「" + title(card) + "」最多 " + MAX_TABLE_FIELDS + " 个字段");
-                    }
-                }
-                default -> {
-                }
-            }
+            List<String> errors = BiCardRules.validate(card, null);
+            if (!errors.isEmpty()) throw new IllegalArgumentException(errors.get(0));
         }
     }
 

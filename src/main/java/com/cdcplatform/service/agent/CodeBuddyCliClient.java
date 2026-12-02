@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.io.BufferedReader;
@@ -24,8 +25,9 @@ import java.util.function.Consumer;
 /**
  * 通过本机 CodeBuddy CLI 调用模型，复用它的登录额度，不再单独配 base-url 和 key。
  *
- * <p>只用它的模型能力：上下文由我们自己拼好传进去，CLI 侧关掉工具
- * （{@code --tools ""}），避免用户一句「帮我清理临时文件」真的被执行。
+ * <p>只用它的模型能力：上下文由我们自己拼好传进去。内置工具仍然禁用，
+ * 但取数能力通过我们自己的 MCP 端点提供——工具逻辑全在应用内，
+ * 既不会执行 CLI 的本地文件操作， dashboardId 也由服务端注入，模型伪造不了。
  *
  * <p>输出协议（来自 CLI 自带类型定义）：
  * <pre>
@@ -50,16 +52,32 @@ public class CodeBuddyCliClient implements AgentModelClient {
 
     private final ObjectMapper json;
     private final AgentProperties properties;
+    private final AgentMcpContextStore mcpContexts;
+    /** 应用自身端口，CLI 的 MCP 客户端要连回来取数。 */
+    private final int serverPort;
 
-    public CodeBuddyCliClient(ObjectMapper json, AgentProperties properties) {
+    public CodeBuddyCliClient(ObjectMapper json, AgentProperties properties,
+                              AgentMcpContextStore mcpContexts,
+                              @Value("${server.port:8080}") int serverPort) {
         this.json = json;
         this.properties = properties;
+        this.mcpContexts = mcpContexts;
+        this.serverPort = serverPort;
     }
 
     @Override
     public OpenAiCompatibleClient.StreamResult stream(Config config, List<Map<String, Object>> messages,
                                                       Consumer<String> onDelta, Consumer<String> onReason,
                                                       List<Map<String, Object>> tools) throws Exception {
+        return stream(config, messages, onDelta, onReason, tools, null);
+    }
+
+    /** CLI 通道：把当前看板上下文注册成一次性 MCP token，让 CLI 里的模型能调用应用内取数工具。 */
+    @Override
+    public OpenAiCompatibleClient.StreamResult stream(Config config, List<Map<String, Object>> messages,
+                                                      Consumer<String> onDelta, Consumer<String> onReason,
+                                                      List<Map<String, Object>> tools,
+                                                      AgentToolRegistry.AgentContext ctx) throws Exception {
         AgentProperties.Cli cli = properties.getCli();
         // 命令与模型以「启用中的模型配置」为准，yml 只作兜底：配置页填了就该生效
         String commandText = notBlank(config.command()) ? config.command().trim() : cli.getCommand();
@@ -71,6 +89,8 @@ public class CodeBuddyCliClient implements AgentModelClient {
         if (userPrompt.isBlank()) throw new IllegalArgumentException("消息内容不能为空");
 
         Path systemPromptFile = null;
+        String mcpToken = null;
+        Path mcpConfigFile = null;
         List<String> command = new ArrayList<>();
         command.addAll(baseCommand(commandText));
         command.add("-p");
@@ -78,8 +98,6 @@ public class CodeBuddyCliClient implements AgentModelClient {
         command.add("--output-format");
         command.add("stream-json");
         command.add("--include-partial-messages");
-        command.add("--tools");
-        command.add("");
         command.add("--no-session-persistence");
         command.add("--port");
         command.add("0");
@@ -87,12 +105,52 @@ public class CodeBuddyCliClient implements AgentModelClient {
             command.add("--model");
             command.add(modelText);
         }
+        // 只要这个请求可能用到工具就挂 MCP：
+        // 有看板（取数）、开了联网搜索（web_search）、管理员（新建看板 / ETL 提案）都需要。
+        // 不能只看 hasDashboard——通用会话里让 AI 新建看板时同样要能调 propose_create_dashboard。
+        boolean needsTools = ctx != null && (ctx.hasDashboard() || ctx.allowSearch()
+                || ctx.canCreateDashboard() || ctx.canWriteDev());
+        if (needsTools) {
+            mcpToken = mcpContexts.register(ctx);
+            mcpConfigFile = writeMcpConfig(mcpToken);
+            command.add("--mcp-config");
+            command.add(mcpConfigFile.toString());
+            command.add("--strict-mcp-config");
+            // 实测结论：--tools "" 会把 MCP 工具一起禁掉；而模型正是靠 ToolSearch +
+            // DeferExecuteTool 才调到 MCP 工具（其它内置工具如 Bash/Edit/Read 都不需要）。
+            // 因此用白名单只放行这两个元工具 + 本次实际提供给模型的 MCP 工具。
+            // 写工具（提案）本身不写库，所以 -y 自动批准也只能批准「生成提案」。
+            StringBuilder toolNames = new StringBuilder("ToolSearch,DeferExecuteTool");
+            if (tools != null) {
+                for (Map<String, Object> spec : tools) {
+                    Object fn = spec.get("function");
+                    if (fn instanceof Map<?, ?> function) {
+                        Object name = function.get("name");
+                        if (name != null && !String.valueOf(name).isBlank()) {
+                            toolNames.append(",mcp__cdcagent__").append(name);
+                        }
+                    }
+                }
+            }
+            command.add("--tools");
+            command.add(toolNames.toString());
+            // -p 非交互模式下工具需预授权；攻击面只剩上面这几个只读 MCP 工具。
+            command.add("--settings");
+            command.add("{\"enableAllProjectMcpServers\":true,"
+                    + "\"permissions\":{\"allow\":[\"mcp__cdcagent\"]}}");
+            command.add("-y");
+        } else {
+            // 没有可查询的看板：内置工具全禁，避免模型执行本地文件操作
+            command.add("--tools");
+            command.add("");
+        }
         if (!systemPrompt.isBlank()) {
             if (systemPrompt.length() <= INLINE_PROMPT_LIMIT) {
                 command.add("--system-prompt");
                 command.add(systemPrompt);
             } else {
                 systemPromptFile = Files.createTempFile("cdc-agent-system-", ".txt");
+                systemPromptFile.toFile().deleteOnExit();
                 Files.writeString(systemPromptFile, systemPrompt, StandardCharsets.UTF_8);
                 command.add("--system-prompt-file");
                 command.add(systemPromptFile.toString());
@@ -135,12 +193,16 @@ public class CodeBuddyCliClient implements AgentModelClient {
             // 读取必须放在独立线程：主线程直接读流会阻塞在 readLine 上，CLI 卡住时超时判断永远走不到
             java.util.concurrent.atomic.AtomicReference<Exception> readFailure =
                     new java.util.concurrent.atomic.AtomicReference<>();
+            // 只要还在吐数据就不算超时：模型持续返回时不能掐断，只有长时间静默才中止
+            final java.util.concurrent.atomic.AtomicLong lastOutputAt =
+                    new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
             Thread outReader = new Thread(() -> {
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(running.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.isBlank()) continue;
+                        lastOutputAt.set(System.currentTimeMillis());
                         JsonNode node;
                         try {
                             node = json.readTree(line);
@@ -191,12 +253,32 @@ public class CodeBuddyCliClient implements AgentModelClient {
             outReader.setDaemon(true);
             outReader.start();
 
-            boolean finished = process.waitFor(cli.getTimeoutSeconds(), TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                outReader.join(2000);
-                throw new IllegalStateException("CodeBuddy CLI 超过 " + cli.getTimeoutSeconds()
-                        + " 秒没有返回，已中止。可以重试，或换用 API 类型的模型。");
+            // 静默超时：CLI 只要还在输出就一直等，连续 N 秒没有任何数据才中止。
+            // 以前按总时长掐断，模型答到一半（尤其多轮工具调用）会被误杀。
+            long idleMillis = Math.max(30, cli.getTimeoutSeconds()) * 1000L;
+            boolean finished = false;
+            while (!finished) {
+                finished = process.waitFor(500, TimeUnit.MILLISECONDS);
+                if (finished) break;
+                if (readFailure.get() != null) {
+                    // 读线程已失败（例如用户点了停止），没必要继续等
+                    process.destroyForcibly();
+                    break;
+                }
+                if (System.currentTimeMillis() - lastOutputAt.get() > idleMillis) {
+                    process.destroyForcibly();
+                    outReader.join(2000);
+                    // 静默超时但已经收到正文：模型其实回答完了，只是 CLI 收尾（如 MCP 会话关闭）慢。
+                    // 这种情况按成功返回，否则用户会看到「有完整回答却标失败」的错乱界面。
+                    if (timeoutHasOutput(content, reasoning)) {
+                        log.warn("CodeBuddy CLI 连续 {} 秒无输出，但已收到内容（{} 字），按成功处理",
+                                cli.getTimeoutSeconds(), content.length());
+                        return new OpenAiCompatibleClient.StreamResult(content.toString(), reasoning.toString(),
+                                promptTokensHolder.get(), completionTokensHolder.get(), totalTokensHolder.get(), List.of());
+                    }
+                    throw new IllegalStateException("CodeBuddy CLI 连续 " + cli.getTimeoutSeconds()
+                            + " 秒没有任何返回，已中止。可以重试，或换用 API 类型的模型。");
+                }
             }
             outReader.join(5000);
             if (readFailure.get() != null) throw readFailure.get();
@@ -217,7 +299,43 @@ public class CodeBuddyCliClient implements AgentModelClient {
             if (systemPromptFile != null) {
                 try { Files.deleteIfExists(systemPromptFile); } catch (Exception ignored) { }
             }
+            // 临时 MCP 配置与一次性 token 用完即销，绝不留垃圾文件
+            if (mcpConfigFile != null) {
+                try { Files.deleteIfExists(mcpConfigFile); } catch (Exception ignored) { }
+            }
+            if (mcpToken != null) mcpContexts.remove(mcpToken);
         }
+    }
+
+    /**
+     * 写一份临时的 mcp.json，指向应用自己的 MCP 端点。
+     *
+     * <p>用 --mcp-config 从临时文件加载，配合 --strict-mcp-config 忽略其他所有 MCP 配置，
+     * 既不污染项目目录，也不会和别的请求共享同一份配置（每个请求独立文件）。
+     */
+    private Path writeMcpConfig(String token) throws Exception {
+        String url = "http://127.0.0.1:" + serverPort + "/mcp/agent";
+        // server 名不带连字符：CLI 把权限规则里的连字符规范化成下划线，用纯字母避免歧义
+        String config = "{\"mcpServers\":{\"cdcagent\":{\"type\":\"http\",\"url\":" + quote(url)
+                + ",\"headers\":{\"X-CDC-MCP-Token\":" + quote(token) + "}}}}";
+        Path file = Files.createTempFile("cdc-agent-mcp-", ".json");
+        // 双保险：请求正常结束由 finally 删除；若进程被强杀/JVM 退出，deleteOnExit 兜底清理
+        file.toFile().deleteOnExit();
+        Files.writeString(file, config, StandardCharsets.UTF_8);
+        return file;
+    }
+
+    private static String quote(String text) {
+        if (text == null) return "\"\"";
+        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /**
+     * 超时后是否按成功处理：已经收到正文/思考就说明模型回答完了，只是进程收尾慢，
+     * 不该让用户看到「有完整回答却标失败」。
+     */
+    static boolean timeoutHasOutput(StringBuilder content, StringBuilder reasoning) {
+        return (content != null && content.length() > 0) || (reasoning != null && reasoning.length() > 0);
     }
 
     /** 把未登录、找不到命令这类常见失败翻成人能看懂的话。 */

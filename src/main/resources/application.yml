@@ -70,6 +70,11 @@ cdc:
     timeout-seconds: ${CDC_AGENT_TIMEOUT:120}
     max-context-messages: ${CDC_AGENT_CONTEXT_MESSAGES:20}
     max-context-chars: ${CDC_AGENT_CONTEXT_CHARS:24000}
+    max-tool-rounds: ${CDC_AGENT_MAX_TOOL_ROUNDS:20}
+    # 写能力总开关：关掉后不提供任何写工具，回到只读
+    write-enabled: ${CDC_AGENT_WRITE_ENABLED:true}
+    proposal-ttl-seconds: ${CDC_AGENT_PROPOSAL_TTL:1800}
+    max-proposals-per-message: ${CDC_AGENT_MAX_PROPOSALS:2}
     attachment-directory: ${CDC_AGENT_ATTACHMENTS:./data}/agent/attachments
     # 改用本机 CodeBuddy CLI 作为模型通道：复用登录额度，上下文仍由本系统拼装
     cli:

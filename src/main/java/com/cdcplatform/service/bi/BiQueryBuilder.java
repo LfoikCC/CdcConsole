@@ -162,7 +162,15 @@ public class BiQueryBuilder {
                     computed.add(new Computed(name.trim(), text(item.get("type")), expr));
                 }
             }
-            return new CardConfig(dimensions, metrics, filters, sort, number(config.get("limit")), computed);
+            // 没写 limit 就是"不限制"，必须留成 null：
+            // number() 对缺失值返回 0，直接传进去会让查询变成 LIMIT 1，整张图只剩一行
+            Object rawLimit = config.get("limit");
+            Integer limit = null;
+            if (rawLimit != null) {
+                int parsedLimit = number(rawLimit);
+                limit = parsedLimit > 0 ? parsedLimit : null;
+            }
+            return new CardConfig(dimensions, metrics, filters, sort, limit, computed);
         }
     }
 
@@ -256,7 +264,9 @@ public class BiQueryBuilder {
             sql.append(" ORDER BY ").append(safe.dimensions().isEmpty() ? "m0" : "c0");
         }
 
-        int limit = Math.max(1, Math.min(safe.limit() == null ? 200 : safe.limit(), Math.max(1, maxRows)));
+        // 没配 limit 就是不截断，只受服务端上限约束：
+        // 分组结果被 LIMIT 砍掉会让图表少几组、合计对不上，属于数据错误而不只是显示问题
+        int limit = Math.max(1, Math.min(safe.limit() == null ? maxRows : safe.limit(), Math.max(1, maxRows)));
         // 多取一行：执行层靠「还有没有下一行」判断结果是否被截断，SQL 侧直接写 n 就永远判不出来
         int fetch = limit + 1;
         sql.append(isSqlServer(source)

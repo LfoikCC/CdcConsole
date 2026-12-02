@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from './stores/app'
-import { Activity, Bell, Bot, Database, Layers, ListChecks, SunMoon, Menu, RefreshCw, X, ShieldCheck, Workflow, PanelLeftClose, PanelLeftOpen, LayoutDashboard } from 'lucide-vue-next'
+import { Activity, Bell, Bot, Database, Layers, ListChecks, SunMoon, Menu, RefreshCw, X, ShieldCheck, Workflow, PanelLeftClose, PanelLeftOpen, LayoutDashboard, SlidersHorizontal, Mail, Users } from 'lucide-vue-next'
 import AppSwitcher from './components/AppSwitcher.vue'
 import FlowFolderTree from './components/dev/FlowFolderTree.vue'
 import BiFolderTree from './components/bi/BiFolderTree.vue'
@@ -24,11 +24,13 @@ const collapsed=ref(readCollapsed())
 function readCollapsed(){try{return localStorage.getItem('cdc.sidebar.collapsed')==='1'}catch{return false}}
 function toggleSidebar(){collapsed.value=!collapsed.value;try{localStorage.setItem('cdc.sidebar.collapsed',collapsed.value?'1':'0')}catch{}}
 const profile=ref(false),passwordDialog=ref(false),busy=ref(false),password=reactive({currentPassword:'',password:'',confirmation:''})
-const appKey=computed(()=>route.path.startsWith('/dev')?'dev':route.path.startsWith('/prep')?'prep':route.path.startsWith('/bi')?'bi':route.path.startsWith('/agent')?'agent':'sync')
+const appKey=computed(()=>route.path.startsWith('/dev')?'dev':route.path.startsWith('/prep')?'prep':route.path.startsWith('/bi')?'bi':route.path.startsWith('/agent')?'agent':route.path.startsWith('/settings')?'settings':'sync')
 // 数据流编辑器是沉浸式页面：左侧导航固定占 240px，画布本来就不够用
 const immersive=computed(()=>route.meta?.immersive===true)
 // 全局智能体浮窗：智能体页本身不需要，沉浸式编辑器也不显示
-const agentFabVisible=computed(()=>!immersive.value&&appKey.value!=='agent')
+// 看板编辑页是 AI 生成卡片的主入口：即使沉浸式布局也要保留浮窗
+const dashboardEditor=computed(()=>/^\/bi\/dashboards\/[^/]+\/edit$/.test(route.path))
+const agentFabVisible=computed(()=>appKey.value!=='agent'&&(!immersive.value||dashboardEditor.value))
 const agentFabOpen=ref(false)
 const fabDrag=useNativeDrag('cdc-float-fab-pos')
 const fabEl=fabDrag.elRef
@@ -41,7 +43,7 @@ function onFabClick() {
 }
 // FAB 出现/隐藏后把上次的位置贴回去
 watch([agentFabVisible,agentFabOpen],async()=>{await nextTick();fabDrag.apply()},{immediate:true})
-const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':appKey.value==='agent'?'/agent/chat':'/tasks')
+const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':appKey.value==='agent'?'/agent/chat':appKey.value==='settings'?'/settings?tab=general':'/tasks')
 const groups=computed(()=>appKey.value==='dev'
   ? [
       {title:'数据开发',items:[{to:'/dev/flows',label:'数据流',icon:Workflow}]}
@@ -58,11 +60,20 @@ const groups=computed(()=>appKey.value==='dev'
   ? [
       {title:'智能体',items:[{to:'/agent/chat',label:'AI 对话',icon:Bot}]}
     ]
+  : appKey.value==='settings'
+  ? [
+      {title:'系统设置',items:[
+        {to:'/settings?tab=general',label:'通用设置',icon:SlidersHorizontal},
+        {to:'/settings?tab=mail',label:'邮件服务',icon:Mail},
+        {to:'/settings?tab=agent',label:'智能体',icon:Bot},
+        {to:'/settings?tab=users',label:'用户管理',icon:Users}
+      ]}
+    ]
   : [
       {title:'工作区',items:[{to:'/tasks',label:'同步任务',icon:ListChecks,count:taskCount.value}]},
       {title:'监控',items:[{to:'/monitor',label:'任务监控',icon:Activity},{to:'/alerts',label:'告警中心',icon:Bell,count:store.openAlerts,danger:true},{to:'/audit',label:'审计日志',icon:ShieldCheck}]}
     ])
-const active=computed(()=>route.path.startsWith('/dev/flows')?'/dev/flows':route.path.startsWith('/bi/dashboards')?'/bi/dashboards':route.path.startsWith('/prep/datasets')?'/prep/datasets':route.path.startsWith('/agent')?'/agent/chat':route.path.startsWith('/tasks')?'/tasks':route.path)
+const active=computed(()=>route.path.startsWith('/dev/flows')?'/dev/flows':route.path.startsWith('/bi/dashboards')?'/bi/dashboards':route.path.startsWith('/prep/datasets')?'/prep/datasets':route.path.startsWith('/agent')?'/agent/chat':route.path.startsWith('/tasks')?'/tasks':route.path.startsWith('/settings')?`/settings?tab=${route.query.tab||'general'}`:route.path)
 const title=computed(()=>route.meta.title||(route.path.endsWith('/edit')?'编辑同步任务':route.path==='/tasks/new'?'新建同步任务':groups.value.flatMap(g=>g.items).find(i=>i.to===active.value)?.label||'Fluxa'))
 // 智能体页把模型名提到全局顶栏，页面内不再重复一条
 const agentModel=ref('')

@@ -48,6 +48,9 @@ public class BackendSecurityConfiguration {
   if(p.startsWith("/api/users")||p.startsWith("/api/mail")||p.equals("/api/settings")
     ||p.equals("/api/agent/config")||p.startsWith("/api/agent/models"))return true;
   if(m.equals("GET"))return false;
+  // 智能体对话对所有登录用户开放（config/models 已在上面单独限管理员）。
+  // 写权限由提案服务按 kind + role 校验，不在这里拦。
+  if(p.startsWith("/api/agent/"))return false;
   if(p.equals("/api/auth/password")||p.equals("/api/auth/logout")||p.equals("/api/auth/login"))return false;
   return !p.matches("/api/tasks/\\d+/actions/(start|pause|resume|stop)")&&!p.matches("/api/(sources|targets|accounts)/\\d+/probe")
    &&!p.matches("/api/alerts/\\d+/(acknowledge|resolve)")&&!p.matches("/api/tasks/\\d+/delivery-batches/[^/]+/retry")

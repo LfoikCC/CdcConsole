@@ -20,6 +20,14 @@ public class AgentProperties {
     private int timeoutSeconds = 120;
     private int maxContextMessages = 20;
     private int maxContextChars = 24000;
+    /** 一轮对话里最多执行多少次工具调用（写流程需要 描述→试算→提案→总结）。 */
+    private int maxToolRounds = 20;
+    /** 写能力总开关：关掉后不向模型提供任何写工具，回到只读行为。 */
+    private boolean writeEnabled = true;
+    /** 提案有效期（秒），过期后不可确认。 */
+    private int proposalTtlSeconds = 1800;
+    /** 单条消息最多生成几个提案，防止模型反复提提案刷屏。 */
+    private int maxProposalsPerMessage = 2;
     /** 附件落盘目录；为空时退回 ./data/agent/attachments。 */
     private String attachmentDirectory = "";
     /** 联网搜索：双源抓取 + 正文增强，全部有默认值，不配也能跑。 */
@@ -43,6 +51,14 @@ public class AgentProperties {
     public void setMaxContextMessages(int maxContextMessages) { this.maxContextMessages = maxContextMessages; }
     public int getMaxContextChars() { return maxContextChars; }
     public void setMaxContextChars(int maxContextChars) { this.maxContextChars = maxContextChars; }
+    public int getMaxToolRounds() { return maxToolRounds; }
+    public void setMaxToolRounds(int maxToolRounds) { this.maxToolRounds = maxToolRounds; }
+    public boolean isWriteEnabled() { return writeEnabled; }
+    public void setWriteEnabled(boolean writeEnabled) { this.writeEnabled = writeEnabled; }
+    public int getProposalTtlSeconds() { return proposalTtlSeconds; }
+    public void setProposalTtlSeconds(int proposalTtlSeconds) { this.proposalTtlSeconds = proposalTtlSeconds; }
+    public int getMaxProposalsPerMessage() { return maxProposalsPerMessage; }
+    public void setMaxProposalsPerMessage(int maxProposalsPerMessage) { this.maxProposalsPerMessage = maxProposalsPerMessage; }
     public String getAttachmentDirectory() { return attachmentDirectory; }
     public void setAttachmentDirectory(String attachmentDirectory) {
         this.attachmentDirectory = attachmentDirectory == null ? "" : attachmentDirectory;

@@ -15,7 +15,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CodeBuddyCliClientTest {
 
     private final ObjectMapper json = new ObjectMapper();
-    private final CodeBuddyCliClient client = new CodeBuddyCliClient(json, new AgentProperties());
+    private final CodeBuddyCliClient client = new CodeBuddyCliClient(
+            json, new AgentProperties(), new AgentMcpContextStore(), 8080);
 
     private static Map<String, Object> msg(String role, String content) {
         Map<String, Object> row = new LinkedHashMap<>();
@@ -95,6 +96,22 @@ class CodeBuddyCliClientTest {
         client.readStreamEvent(json.valueToTree(Map.of("type", "message_start")),
                 new StringBuilder(), new StringBuilder(), deltas::add, text -> { });
         assertThat(deltas).isEmpty();
+    }
+
+    @Test
+    void timeoutWithOutputCountsAsSuccess() {
+        // 模型已经吐完回答、只是 CLI 进程收尾慢：按成功处理，别标失败
+        assertThat(CodeBuddyCliClient.timeoutHasOutput(
+                new StringBuilder("完整回答"), new StringBuilder())).isTrue();
+        assertThat(CodeBuddyCliClient.timeoutHasOutput(
+                new StringBuilder(), new StringBuilder("思考过程"))).isTrue();
+    }
+
+    @Test
+    void timeoutWithoutOutputIsFailure() {
+        assertThat(CodeBuddyCliClient.timeoutHasOutput(
+                new StringBuilder(), new StringBuilder())).isFalse();
+        assertThat(CodeBuddyCliClient.timeoutHasOutput(null, null)).isFalse();
     }
 
     @Test

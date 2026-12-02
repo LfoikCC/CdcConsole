@@ -20,7 +20,19 @@ public final class AgentModels {
                           String status, String errorMessage, String model,
                           Integer promptTokens, Integer completionTokens, Integer totalTokens,
                           OffsetDateTime createdAt, OffsetDateTime completedAt, String reasoning,
-                          String searchJson, String attachmentsJson) {}
+                          String searchJson, String attachmentsJson,
+                          String toolJson, String contextJson) {
+        /** 兼容旧调用：不含工具事件与页面上下文。 */
+        public Message(long id, long conversationId, String role, String content,
+                       String status, String errorMessage, String model,
+                       Integer promptTokens, Integer completionTokens, Integer totalTokens,
+                       OffsetDateTime createdAt, OffsetDateTime completedAt, String reasoning,
+                       String searchJson, String attachmentsJson) {
+            this(id, conversationId, role, content, status, errorMessage, model,
+                    promptTokens, completionTokens, totalTokens, createdAt, completedAt, reasoning,
+                    searchJson, attachmentsJson, null, null);
+        }
+    }
 
     /** 搜索结果的抓取正文，只有前几条会有；旧数据反序列化时为 null。 */
     public record SearchResult(String title, String url, String snippet, String source, String date,
