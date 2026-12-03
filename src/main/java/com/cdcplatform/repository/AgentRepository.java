@@ -286,7 +286,8 @@ public class AgentRepository {
         // 有模型列表后以启用项为准；没有（升级前）就沿用 agent_config 的单行配置
         return activeModel()
                 .map(item -> new Config(global.enabled(), item.baseUrl(), item.apiKey(), item.model(),
-                        global.maxTokens(), global.timeoutSeconds(), item.type(), item.command()))
+                        global.maxTokens(), global.timeoutSeconds(), item.type(), item.command(),
+                        item.contextWindow()))
                 .orElse(global);
     }
 
@@ -295,7 +296,8 @@ public class AgentRepository {
     private static AgentModel readModel(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new AgentModel(rs.getLong("id"), rs.getString("name"), rs.getString("type"),
                 rs.getString("base_url"), rs.getString("api_key"), rs.getString("model"),
-                rs.getString("command"), rs.getBoolean("enabled"), rs.getInt("sort_order"));
+                rs.getString("command"), rs.getBoolean("enabled"), rs.getInt("sort_order"),
+                rs.getString("context_window"));
     }
 
     public List<AgentModel> models() {
@@ -316,23 +318,25 @@ public class AgentRepository {
 
     public void createModel(AgentModel item) {
         jdbc.sql("""
-                INSERT INTO agent_model (id, name, type, base_url, api_key, model, command, enabled, sort_order)
-                VALUES (:id, :name, :type, :base, :key, :model, :command, :enabled, :sort)
+                INSERT INTO agent_model (id, name, type, base_url, api_key, model, command, enabled, sort_order, context_window)
+                VALUES (:id, :name, :type, :base, :key, :model, :command, :enabled, :sort, :ctx)
                 """).param("id", item.id()).param("name", item.name()).param("type", item.type())
                 .param("base", item.baseUrl()).param("key", item.apiKey() == null ? "" : item.apiKey())
                 .param("model", item.model()).param("command", item.command())
-                .param("enabled", item.enabled()).param("sort", item.sortOrder()).update();
+                .param("enabled", item.enabled()).param("sort", item.sortOrder())
+                .param("ctx", item.contextWindow() == null ? "" : item.contextWindow()).update();
     }
 
     public void updateModel(AgentModel item) {
         jdbc.sql("""
                 UPDATE agent_model SET name = :name, type = :type, base_url = :base, api_key = :key,
-                       model = :model, command = :command, sort_order = :sort
+                       model = :model, command = :command, sort_order = :sort, context_window = :ctx
                 WHERE id = :id
                 """).param("id", item.id()).param("name", item.name()).param("type", item.type())
                 .param("base", item.baseUrl()).param("key", item.apiKey() == null ? "" : item.apiKey())
                 .param("model", item.model()).param("command", item.command())
-                .param("sort", item.sortOrder()).update();
+                .param("sort", item.sortOrder())
+                .param("ctx", item.contextWindow() == null ? "" : item.contextWindow()).update();
     }
 
     public void deleteModel(long id) {

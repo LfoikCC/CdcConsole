@@ -239,7 +239,7 @@ public class AgentChatService {
             List<Map<String, Object>> toolLog = new ArrayList<>();
             try {
                 var messages = prompts.build(history, userContent, sources, contentParts,
-                        searchStatus, searchDetail);
+                        searchStatus, searchDetail, config.contextWindow());
                 if (ctx != null && ctx.canCreateDashboard()) {
                     addSystemPrompt(messages, AgentPromptBuilder.DASHBOARD_BLOCK);
                     // 模型不知道真实日期，写时间范围筛选时会瞎编年份，这里直接告诉它

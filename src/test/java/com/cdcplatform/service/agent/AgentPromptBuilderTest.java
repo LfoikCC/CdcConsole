@@ -114,4 +114,51 @@ class AgentPromptBuilderTest {
         assertThat(block).doesNotContain("[3] 三");
         assertThat(block).contains("另有 1 条结果未列出");
     }
+
+    /** 超预算时早期消息压成摘要，而不是整条丢掉；最近几轮保持完整。 */
+    @Test
+    void compactsOlderHistoryInsteadOfDropping() {
+        List<Message> history = new ArrayList<>();
+        for (int i = 0; i < 8; i += 1) {
+            history.add(message(i + 1, i % 2 == 0 ? "user" : "assistant", "历史" + i + "内容".repeat(300)));
+        }
+        var compacted = builder(20, 500).build(history, "当前问题");
+        var full = builder(20, 200000).build(history, "当前问题");
+        String joined = compacted.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+        String fullText = full.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+
+        assertThat(joined).contains("已压缩");
+        assertThat(joined).contains("历史7");     // 最近一轮完整保留
+        assertThat(joined.length()).isLessThan(fullText.length()); // 压缩后体积更小
+    }
+
+    /** 模型各自的上下文窗口决定压缩力度。 */
+    @Test
+    void contextWindowChangesBudget() {
+        List<Message> history = new ArrayList<>();
+        for (int i = 0; i < 20; i += 1) {
+            history.add(message(i + 1, "user", "历史" + i + "内容".repeat(300)));
+        }
+        var small = builder(30, 20000).build(history, "当前", null, null, null, null, "8k");
+        var large = builder(30, 20000).build(history, "当前", null, null, null, null, "200k");
+
+        String smallText = small.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+        String largeText = large.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+
+        assertThat(smallText).contains("已压缩");
+        assertThat(largeText).doesNotContain("已压缩");
+        assertThat(largeText).contains("历史0内容");
+    }
+
+    @Test
+    void autoAndBlankContextWindowFallBackToDefault() {
+        List<Message> history = List.of(message(1, "user", "历史"));
+        var auto = builder(20, 20000).build(history, "当前", null, null, null, null, "auto");
+        var blank = builder(20, 20000).build(history, "当前", null, null, null, null, "");
+        assertThat(auto).isEqualTo(blank);
+    }
 }

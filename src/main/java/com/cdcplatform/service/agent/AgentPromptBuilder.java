@@ -123,6 +123,17 @@ public class AgentPromptBuilder {
     public List<Map<String, Object>> build(List<Message> history, String userContent,
                                            List<SearchResult> sources, List<Map<String, Object>> contentParts,
                                            SearchStatus status, String detail) {
+        return build(history, userContent, sources, contentParts, status, detail, null);
+    }
+
+    /**
+     * 带模型上下文窗口的构建：超预算时优先把早期消息压成摘要，而不是整条丢掉。
+     *
+     * <p>搜索资料和最近几轮对话始终完整保留；更早的内容先尝试摘要，实在放不下才丢。
+     */
+    public List<Map<String, Object>> build(List<Message> history, String userContent,
+                                           List<SearchResult> sources, List<Map<String, Object>> contentParts,
+                                           SearchStatus status, String detail, String contextWindow) {
         if (userContent == null || userContent.isBlank()) throw new IllegalArgumentException("消息内容不能为空");
         if (userContent.length() > MAX_SINGLE_CHARS) throw new IllegalArgumentException("单条消息不能超过 32000 字");
 
@@ -137,28 +148,89 @@ public class AgentPromptBuilder {
                 .toList();
         int maxMessages = Math.max(2, properties.getMaxContextMessages());
         int from = Math.max(0, usable.size() - (maxMessages - 1));
-        List<Message> kept = new ArrayList<>(usable.subList(from, usable.size()));
-        kept.add(null); // 占位，最后追加本次输入
+        List<Message> recent = new ArrayList<>(usable.subList(from, usable.size()));
 
-        // 搜索上下文优先保留：历史可以丢，本次检索的资料不能丢
+        // 搜索上下文优先保留：历史可以压缩，本次检索的资料不能丢
         int searchChars = searchContext == null ? 0 : searchContext.length();
-        int budget = Math.max(2000, properties.getMaxContextChars());
-        while (!kept.isEmpty()) {
-            int chars = searchChars + kept.stream()
-                    .mapToInt(item -> item == null ? userContent.length() : item.content().length()).sum();
-            if (chars <= budget || kept.size() == 1) break;
-            // 从最早的对话开始丢，列表末尾的 null（当前输入）永远保留
-            kept.remove(0);
-        }
-        for (Message item : kept) {
+        int budget = contextBudget(contextWindow, searchChars, userContent.length());
+        List<Object> kept = compactHistory(recent, userContent, searchChars, budget);
+
+        for (Object item : kept) {
             if (item == null) {
                 result.add(message("user", contentParts == null || contentParts.isEmpty()
                         ? (Object) userContent : contentParts));
+            } else if (item instanceof Message message) {
+                result.add(message(message.role(), message.content()));
             } else {
-                result.add(message(item.role(), item.content()));
+                result.add(message("user", String.valueOf(item)));
             }
         }
         return result;
+    }
+
+    /**
+     * 按预算压缩历史：早期消息先试着摘要，放不下才丢弃；最近 4 轮始终完整。
+     * 返回的元素是 Message / 摘要字符串 / null（当前输入占位）。
+     */
+    private List<Object> compactHistory(List<Message> recent, String userContent,
+                                        int searchChars, int budget) {
+        List<Object> out = new ArrayList<>();
+        int keepRecent = Math.min(4, recent.size());
+        int split = recent.size() - keepRecent;
+        int used = searchChars + userContent.length();
+
+        for (int i = 0; i < split; i += 1) {
+            Message item = recent.get(i);
+            String full = item.content();
+            if (used + full.length() <= budget) {
+                out.add(item);
+                used += full.length();
+                continue;
+            }
+            String shortVersion = compact(item);
+            if (used + shortVersion.length() <= budget) {
+                out.add(shortVersion);
+                used += shortVersion.length();
+            }
+            // 连摘要都放不下：丢掉这条，保留后面的
+        }
+        for (int i = split; i < recent.size(); i += 1) out.add(recent.get(i));
+        out.add(null); // 当前输入
+        return out;
+    }
+
+    /** 早期消息的摘要：保留角色和开头，明确标注已压缩，避免模型把它们当成全文。 */
+    private static String compact(Message item) {
+        String text = item.content() == null ? "" : item.content().replace('\n', ' ');
+        String head = text.length() <= 160 ? text : text.substring(0, 160);
+        return "[" + item.role() + " 早期消息，已压缩] " + head
+                + (text.length() > 160 ? "…" : "");
+    }
+
+    /**
+     * 把模型配置的上下文窗口换算成历史对话的字符预算。
+     * 中文为主，按 1 token≈2 字符粗估，再留 40% 给工具定义、系统提示和当前输入。
+     */
+    private int contextBudget(String contextWindow, int searchChars, int userChars) {
+        int fallback = Math.max(2000, properties.getMaxContextChars());
+        Integer tokens = parseTokens(contextWindow);
+        if (tokens == null) return Math.max(2000, fallback - searchChars - userChars);
+        int chars = (int) (tokens * 2L * 0.6);
+        return Math.max(2000, Math.min(chars - searchChars - userChars, 200_000));
+    }
+
+    /** 支持 128000 / 128k / 1m / auto（auto 表示沿用系统默认）。 */
+    private static Integer parseTokens(String value) {
+        if (value == null) return null;
+        String text = value.trim().toLowerCase();
+        if (text.isEmpty() || "auto".equals(text)) return null;
+        try {
+            if (text.endsWith("k")) return Integer.parseInt(text.substring(0, text.length() - 1).trim()) * 1000;
+            if (text.endsWith("m")) return Integer.parseInt(text.substring(0, text.length() - 1).trim()) * 1_000_000;
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**

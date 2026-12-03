@@ -18,7 +18,7 @@ const editingId = ref(null)   // null 表示新增
 const view = ref('list')
 
 const form = reactive({
-  name: '', type: 'api', baseUrl: '', apiKey: '', model: '', command: 'codebuddy'
+  name: '', type: 'api', baseUrl: '', apiKey: '', model: '', command: 'codebuddy', contextWindow: ''
 })
 const keyConfigured = ref(false)
 const keyMasked = ref('')
@@ -43,7 +43,7 @@ async function load() {
 function resetForm() {
   editingId.value = null
   modelOptions.value = []
-  Object.assign(form, { name: '', type: 'api', baseUrl: '', apiKey: '', model: '', command: 'codebuddy' })
+  Object.assign(form, { name: '', type: 'api', baseUrl: '', apiKey: '', model: '', command: 'codebuddy', contextWindow: '' })
   keyConfigured.value = false
   keyMasked.value = ''
 }
@@ -63,7 +63,8 @@ function edit(item) {
     baseUrl: item.baseUrl || '',
     apiKey: '',
     model: item.model || '',
-    command: item.command || 'codebuddy'
+    command: item.command || 'codebuddy',
+    contextWindow: item.contextWindow || ''
   })
   keyConfigured.value = !!item.hasKey
   keyMasked.value = ''
@@ -250,6 +251,14 @@ onMounted(load)
               <option value="api">OpenAI 兼容接口</option>
               <option value="cli">CodeBuddy CLI</option>
             </select>
+          </label>
+          <label class="agent-setting-field">
+            <span>上下文长度</span>
+            <cdc-input v-model="form.contextWindow"
+                       :placeholder="isCli ? 'auto 或 400k，留空自动' : 'token 数，如 128000'"/>
+            <small class="agent-field-hint">{{ isCli
+              ? '填 auto 跟随模型窗口，或填 token 数（100k~1M）。对应 CLI 的 --autocompact。'
+              : '用于估算历史对话预算，超长时自动压缩早期消息。留空用系统默认。' }}</small>
           </label>
 
           <template v-if="!isCli">

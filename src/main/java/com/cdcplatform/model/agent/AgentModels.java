@@ -59,7 +59,13 @@ public final class AgentModels {
 
     /** 一个可选的模型配置；type=api 走 OpenAI 兼容接口，type=cli 走本机 CodeBuddy CLI。 */
     public record AgentModel(long id, String name, String type, String baseUrl, String apiKey,
-                             String model, String command, boolean enabled, int sortOrder) {
+                             String model, String command, boolean enabled, int sortOrder,
+                             String contextWindow) {
+        public AgentModel(long id, String name, String type, String baseUrl, String apiKey,
+                          String model, String command, boolean enabled, int sortOrder) {
+            this(id, name, type, baseUrl, apiKey, model, command, enabled, sortOrder, "");
+        }
+
         public boolean isCli() { return "cli".equalsIgnoreCase(type); }
 
         /** 列表接口用：不回传密钥，只说明是否已设置。 */
@@ -73,29 +79,37 @@ public final class AgentModels {
             row.put("command", command == null ? "" : command);
             row.put("enabled", enabled);
             row.put("sortOrder", sortOrder);
+            row.put("contextWindow", contextWindow == null ? "" : contextWindow);
             row.put("hasKey", apiKey != null && !apiKey.isBlank());
             return row;
         }
     }
 
     public record Config(boolean enabled, String baseUrl, String apiKey, String model,
-                         int maxTokens, int timeoutSeconds, String type, String command) {
+                         int maxTokens, int timeoutSeconds, String type, String command,
+                         String contextWindow) {
         /** 兼容旧调用：默认走 OpenAI 兼容接口。 */
         public Config(boolean enabled, String baseUrl, String apiKey, String model,
                       int maxTokens, int timeoutSeconds) {
-            this(enabled, baseUrl, apiKey, model, maxTokens, timeoutSeconds, "api", "");
+            this(enabled, baseUrl, apiKey, model, maxTokens, timeoutSeconds, "api", "", "");
+        }
+
+        public Config(boolean enabled, String baseUrl, String apiKey, String model,
+                      int maxTokens, int timeoutSeconds, String type, String command) {
+            this(enabled, baseUrl, apiKey, model, maxTokens, timeoutSeconds, type, command, "");
         }
 
         public boolean isCli() { return "cli".equalsIgnoreCase(type); }
         /** 对外只回掩码，不把密钥发到浏览器。 */
         public MapView publicView() {
             return new MapView(enabled, baseUrl, mask(apiKey), model, maxTokens, timeoutSeconds,
-                    apiKey != null && !apiKey.isBlank());
+                    apiKey != null && !apiKey.isBlank(), contextWindow);
         }
     }
 
     public record MapView(boolean enabled, String baseUrl, String apiKeyMasked, String model,
-                          int maxTokens, int timeoutSeconds, boolean apiKeyConfigured) {}
+                          int maxTokens, int timeoutSeconds, boolean apiKeyConfigured,
+                          String contextWindow) {}
 
     private static String mask(String key) {
         if (key == null || key.isBlank()) return "";

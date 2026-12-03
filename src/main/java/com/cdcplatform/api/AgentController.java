@@ -102,7 +102,7 @@ public class AgentController {
         // 第一条自动启用，省得用户新增完还要再点一次
         boolean first = repo.models().isEmpty();
         repo.createModel(new AgentModel(id, draft.name(), draft.type(), draft.baseUrl(), draft.apiKey(),
-                draft.model(), draft.command(), first, draft.sortOrder()));
+                draft.model(), draft.command(), first, draft.sortOrder(), draft.contextWindow()));
         if (first) repo.enableModel(id);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(repo.model(id).map(AgentModel::publicView).orElse(Map.of()));
@@ -113,7 +113,7 @@ public class AgentController {
         AgentModel current = repo.model(id).orElseThrow(() -> new IllegalArgumentException("模型不存在"));
         AgentModel next = modelFrom(body, current);
         repo.updateModel(new AgentModel(id, next.name(), next.type(), next.baseUrl(), next.apiKey(),
-                next.model(), next.command(), current.enabled(), next.sortOrder()));
+                next.model(), next.command(), current.enabled(), next.sortOrder(), next.contextWindow()));
         return repo.model(id).map(AgentModel::publicView).orElse(Map.of());
     }
 
@@ -245,8 +245,10 @@ public class AgentController {
             command = "codebuddy";
         }
         int sort = integer(body.get("sortOrder"), current == null ? 0 : current.sortOrder());
+        String contextWindow = text(body.get("contextWindow"),
+                current == null ? "" : current.contextWindow()).strip();
         return new AgentModel(current == null ? 0 : current.id(), name, type, baseUrl, apiKey, model,
-                command, current != null && current.enabled(), sort);
+                command, current != null && current.enabled(), sort, contextWindow);
     }
 
     @PutMapping("/config")

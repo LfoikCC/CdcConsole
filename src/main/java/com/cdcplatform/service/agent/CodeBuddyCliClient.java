@@ -105,6 +105,10 @@ public class CodeBuddyCliClient implements AgentModelClient {
             command.add("--model");
             command.add(modelText);
         }
+        // CLI 自己也会压缩上下文：auto 跟随当前模型窗口，也可在模型设置里指定 token 数
+        String contextWindow = config.contextWindow();
+        command.add("--autocompact");
+        command.add(notBlank(contextWindow) ? contextWindow.trim() : "auto");
         // 只要这个请求可能用到工具就挂 MCP：
         // 有看板（取数）、开了联网搜索（web_search）、管理员（新建看板 / ETL 提案）都需要。
         // 不能只看 hasDashboard——通用会话里让 AI 新建看板时同样要能调 propose_create_dashboard。
