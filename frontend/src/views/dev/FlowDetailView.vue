@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AlarmClock, ArrowLeft, Pencil, Play } from 'lucide-vue-next'
 import { api } from '../../api'
@@ -60,7 +60,19 @@ async function run() {
   }
 }
 
-onMounted(load)
+/** AI 提案确认后立即重载详情，不用手动刷新页面。 */
+function onAgentFlowChange(event) {
+  const flowId = Number(event.detail?.flowId || 0)
+  if (flowId && flowId === id) load()
+}
+
+onMounted(() => {
+  load()
+  window.addEventListener('cdc-flow-change', onAgentFlowChange)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('cdc-flow-change', onAgentFlowChange)
+})
 </script>
 
 <template>

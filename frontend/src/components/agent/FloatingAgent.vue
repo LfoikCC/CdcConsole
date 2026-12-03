@@ -321,10 +321,13 @@ async function confirmProposalById(id) {
     const updated = await confirmProposal(id)
     CdcMessage.success('已执行')
     await loadProposals()
-    let dashboardId = null
-    try { dashboardId = JSON.parse(updated?.resultJson || '{}').dashboardId } catch { /* 忽略 */ }
-    if (dashboardId) {
-      window.dispatchEvent(new CustomEvent('cdc-bi-dashboard-change', { detail: { dashboardId } }))
+    let result = {}
+    try { result = JSON.parse(updated?.resultJson || '{}') } catch { /* 忽略 */ }
+    if (result.dashboardId) {
+      window.dispatchEvent(new CustomEvent('cdc-bi-dashboard-change', { detail: { dashboardId: result.dashboardId } }))
+    }
+    if (result.flowId) {
+      window.dispatchEvent(new CustomEvent('cdc-flow-change', { detail: { flowId: result.flowId } }))
     }
   } catch (e) {
     CdcMessage.error(e.message)
@@ -397,6 +400,9 @@ async function runStream(id, target) {
         busy.value = false
         stopPending()
         await loadMessages()
+        // 提案落库与 SSE done 之间可能有极短窗口：补拉一次，保证正文和提案卡片同时到位
+        await new Promise(resolve => setTimeout(resolve, 200))
+        if (alive) await loadMessages()
         scrollToBottom()
       },
       onError(message) {

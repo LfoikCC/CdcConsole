@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronUp, Play, Save, Search, ShieldCheck } from 'lucide-vue-next'
 import { allDatasets, api } from '../../api'
@@ -372,7 +372,31 @@ onBeforeRouteLeave(async () => {
   }
 })
 
-onMounted(load)
+/** AI 提案确认后：改的是当前流就重载画布，新建的流直接打开。 */
+function onAgentFlowChange(event) {
+  const id = Number(event.detail?.flowId || 0)
+  if (!id) return
+  if (!flowId.value) {
+    CdcMessage.success('AI 已创建数据流，正在打开')
+    router.push(`/dev/flows/${id}`)
+    return
+  }
+  if (id !== flowId.value) return
+  if (dirty.value) {
+    CdcMessage.info('当前有未保存的修改，AI 的改动已落库，请手动刷新后查看')
+    return
+  }
+  CdcMessage.success('AI 提案已应用，已刷新数据流')
+  load()
+}
+
+onMounted(() => {
+  load()
+  window.addEventListener('cdc-flow-change', onAgentFlowChange)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('cdc-flow-change', onAgentFlowChange)
+})
 </script>
 
 <template>

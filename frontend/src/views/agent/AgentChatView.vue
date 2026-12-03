@@ -104,11 +104,14 @@ async function confirmProposalById(id) {
     CdcMessage.success('已执行')
     const current = currentId.value
     if (current != null) await loadProposals(current)
-    // 通知看板编辑器刷新画布
-    let dashboardId = null
-    try { dashboardId = JSON.parse(updated?.resultJson || '{}').dashboardId } catch { /* 忽略 */ }
-    if (dashboardId) {
-      window.dispatchEvent(new CustomEvent('cdc-bi-dashboard-change', { detail: { dashboardId } }))
+    // 通知对应的编辑器刷新：看板重画画布，数据流重载图
+    let result = {}
+    try { result = JSON.parse(updated?.resultJson || '{}') } catch { /* 忽略 */ }
+    if (result.dashboardId) {
+      window.dispatchEvent(new CustomEvent('cdc-bi-dashboard-change', { detail: { dashboardId: result.dashboardId } }))
+    }
+    if (result.flowId) {
+      window.dispatchEvent(new CustomEvent('cdc-flow-change', { detail: { flowId: result.flowId } }))
     }
   } catch (e) {
     CdcMessage.error(e.message)
