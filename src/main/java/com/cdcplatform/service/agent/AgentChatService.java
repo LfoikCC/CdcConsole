@@ -199,6 +199,20 @@ public class AgentChatService {
         cancelled.add(messageId);
     }
 
+    /**
+     * 追加一条 system 提示，位置放在所有 system 之后、对话之前。
+     *
+     * <p>直接 append 会落到最后一条 user 后面：OpenAI 兼容接口大多能容忍，
+     * 但部分模型（尤其小模型/免费网关）遇到这种顺序会直接返回空内容。
+     */
+    private static void addSystemPrompt(List<Map<String, Object>> messages, String content) {
+        int index = 0;
+        while (index < messages.size() && "system".equals(messages.get(index).get("role"))) {
+            index += 1;
+        }
+        messages.add(index, Map.of("role", "system", "content", content));
+    }
+
     private void generate(long assistantId, long conversationId, List<Message> history,
                           String userContent, Config config,
                           List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources,
@@ -216,20 +230,18 @@ public class AgentChatService {
                 var messages = prompts.build(history, userContent, sources, contentParts,
                         searchStatus, searchDetail);
                 if (ctx != null && ctx.canCreateDashboard()) {
-                    messages.add(Map.of("role", "system", "content", AgentPromptBuilder.DASHBOARD_BLOCK));
+                    addSystemPrompt(messages, AgentPromptBuilder.DASHBOARD_BLOCK);
                     // 模型不知道真实日期，写时间范围筛选时会瞎编年份，这里直接告诉它
-                    messages.add(Map.of("role", "system", "content",
-                            "今天是 " + java.time.LocalDate.now()
-                                    + "。写日期筛选时按这个日期推算，例如最近 90 天、本月、今年。"));
+                    addSystemPrompt(messages, "今天是 " + java.time.LocalDate.now()
+                            + "。写日期筛选时按这个日期推算，例如最近 90 天、本月、今年。");
                     if (ctx.hasDashboard()) {
                         // 有看板上下文时把 ID 摆到提示词里，避免模型把「设计一版看板」理解成新建
-                        messages.add(Map.of("role", "system", "content",
-                                "当前打开的是看板 ID " + ctx.dashboardId()
-                                        + "。除非用户明确要求新建一个独立看板，否则所有卡片都加到它上面。"));
+                        addSystemPrompt(messages, "当前打开的是看板 ID " + ctx.dashboardId()
+                                + "。除非用户明确要求新建一个独立看板，否则所有卡片都加到它上面。");
                     }
                 }
                 if (ctx != null && ctx.canWriteDev()) {
-                    messages.add(Map.of("role", "system", "content", AgentPromptBuilder.DEV_BLOCK));
+                    addSystemPrompt(messages, AgentPromptBuilder.DEV_BLOCK);
                 }
                 var specs = tools.specs(ctx);
                 // CLI 通道：ctx 通过一次性 token 传给 MCP 端点；工具闭环在 CLI 进程内完成。

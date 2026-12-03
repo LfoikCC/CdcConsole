@@ -22,7 +22,8 @@ public class AgentPromptBuilder {
     /** 单条输入上限：再长通常是误粘贴整张表，直接拒绝比让网关报 400 更清楚。 */
     private static final int MAX_SINGLE_CHARS = 32000;
     private static final String SYSTEM = """
-            你是数据平台 Fluxa 的智能助手，回答简洁、直接、可执行。
+            你是数据平台 Fluxa 的智能助手，默认用简体中文回答，简洁、直接、可执行。
+            只有用户明确用英文提问时才用英文回答。
             给出代码时必须使用带语言标记的三反引号围栏，例如 ```sql、```html、```js。
             HTML / CSS / JavaScript 代码会被放进沙箱预览，请给出可直接运行的完整片段。
             不要输出伪造的执行结果；不确定就说不确定。
