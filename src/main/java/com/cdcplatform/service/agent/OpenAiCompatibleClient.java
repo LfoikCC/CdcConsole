@@ -3,6 +3,8 @@ package com.cdcplatform.service.agent;
 import com.cdcplatform.model.agent.AgentModels.Config;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.BufferedReader;
@@ -33,6 +35,7 @@ import java.util.function.Consumer;
  */
 @Component
 public class OpenAiCompatibleClient implements AgentModelClient {
+    private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleClient.class);
     /** 工具回灌后模型要重新读上下文，首 token 可能很慢；给足 3 分钟避免误杀。 */
     private static final long IDLE_TIMEOUT_MS = 180_000;
     private final ObjectMapper json;
@@ -112,6 +115,7 @@ public class OpenAiCompatibleClient implements AgentModelClient {
             }
             StringBuilder content = new StringBuilder();
             StringBuilder reasoning = new StringBuilder();
+            StringBuilder rawHead = new StringBuilder();
             Map<Integer, ToolAcc> toolAcc = new LinkedHashMap<>();
             Integer pin = null, pout = null, total = null;
             try (BufferedReader reader = new BufferedReader(
@@ -119,6 +123,7 @@ public class OpenAiCompatibleClient implements AgentModelClient {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     lastByte.set(System.nanoTime());
+                    if (rawHead.length() < 1200) rawHead.append(line).append('\n');
                     if (line.isBlank() || line.startsWith(":")) continue;
                     String data = line.startsWith("data:") ? line.substring(5).stripLeading() : null;
                     if (data == null) continue;
@@ -180,6 +185,11 @@ public class OpenAiCompatibleClient implements AgentModelClient {
             }
             List<ToolCall> calls = new ArrayList<>();
             toolAcc.forEach((index, acc) -> calls.add(new ToolCall(acc.id, acc.name.toString(), acc.arguments.toString())));
+            if (content.length() == 0 && reasoning.length() == 0 && calls.isEmpty()) {
+                // 空回答必须能诊断：网关可能只回了心跳/[DONE]，也可能把内容放在非常规字段
+                log.warn("模型返回空内容 model={} status={} usage={}/{}/{} raw={}",
+                        config.model(), response.statusCode(), pin, pout, total, rawHead);
+            }
             return new StreamResult(content.toString(), reasoning.toString(), pin, pout, total, calls);
         } finally {
             watchdog.cancel(false);

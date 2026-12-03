@@ -238,7 +238,7 @@ async function runStream(assistantId, target) {
       target.errorMessage = '生成已结束但未收到结果，请重试'
     }
   } catch (e) {
-    if (e.name === 'AbortError') return
+    if (e.name === 'AbortError') { finishStream(); return }
     finishStream()
     target.status = 'FAILED'
     target.errorMessage = e.message
@@ -328,7 +328,10 @@ async function stop() {
 }
 
 async function retry(messageId) {
-  if (busy.value) return
+  if (busy.value) {
+    CdcMessage.info('上一条回复还在生成中，请稍候再重试')
+    return
+  }
   try {
     const body = await api(`/agent/messages/${messageId}/regenerate`, { method: 'POST', body: '{}' })
     const assistant = {

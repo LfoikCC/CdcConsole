@@ -7,6 +7,8 @@ import com.cdcplatform.model.agent.AgentModels.Message;
 import com.cdcplatform.repository.AgentRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -27,6 +29,7 @@ import java.util.concurrent.Executors;
  */
 @Service
 public class AgentChatService {
+    private static final Logger log = LoggerFactory.getLogger(AgentChatService.class);
     private final AgentRepository repo;
     private final AgentPromptBuilder prompts;
     private final AgentModelClient client;
@@ -213,6 +216,14 @@ public class AgentChatService {
         messages.add(index, Map.of("role", "system", "content", content));
     }
 
+    /** 网关偶发空流：既没正文、没思考，也没有工具调用。 */
+    private static boolean isEmptyStream(OpenAiCompatibleClient.StreamResult result) {
+        return result != null
+                && (result.content() == null || result.content().isEmpty())
+                && (result.reasoning() == null || result.reasoning().isEmpty())
+                && (result.toolCalls() == null || result.toolCalls().isEmpty());
+    }
+
     private void generate(long assistantId, long conversationId, List<Message> history,
                           String userContent, Config config,
                           List<com.cdcplatform.model.agent.AgentModels.SearchResult> sources,
@@ -246,15 +257,23 @@ public class AgentChatService {
                 var specs = tools.specs(ctx);
                 // CLI 通道：ctx 通过一次性 token 传给 MCP 端点；工具闭环在 CLI 进程内完成。
                 // HTTP 通道：仍走下面的 function calling 循环。
-                var result = client.stream(config, messages, text -> {
+                java.util.function.Consumer<String> onDelta = text -> {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     buffer.append(text);
                     registry.delta(assistantId, text);
-                }, text -> {
+                };
+                java.util.function.Consumer<String> onReason = text -> {
                     if (cancelled.contains(assistantId)) throw new StopGeneration();
                     reasoning.append(text);
                     registry.reason(assistantId, text);
-                }, specs, ctx);
+                };
+                OpenAiCompatibleClient.StreamResult result =
+                        client.stream(config, messages, onDelta, onReason, specs, ctx);
+                if (isEmptyStream(result)) {
+                    // 网关偶尔只回一个 [DONE]、什么内容都没有；模型本身没问题，重试一次即可
+                    log.warn("模型返回空内容，自动重试一次 assistantId={} model={}", assistantId, config.model());
+                    result = client.stream(config, messages, onDelta, onReason, specs, ctx);
+                }
 
                 // function calling 闭环：模型要查数据 → 本地执行工具 → role:tool 回灌 → 再生成
                 Map<String, Integer> repeats = new java.util.HashMap<>();
