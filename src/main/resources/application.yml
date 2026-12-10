@@ -66,7 +66,8 @@ cdc:
     base-url: ${CDC_AGENT_BASE_URL:}
     api-key: ${CDC_AGENT_API_KEY:}
     model: ${CDC_AGENT_MODEL:}
-    max-tokens: ${CDC_AGENT_MAX_TOKENS:2048}
+    # 0 表示不限制：请求里不传 max_tokens，交给模型服务按自身窗口决定
+    max-tokens: ${CDC_AGENT_MAX_TOKENS:0}
     timeout-seconds: ${CDC_AGENT_TIMEOUT:120}
     max-context-messages: ${CDC_AGENT_CONTEXT_MESSAGES:20}
     max-context-chars: ${CDC_AGENT_CONTEXT_CHARS:24000}

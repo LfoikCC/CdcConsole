@@ -58,7 +58,7 @@ export const CdcInput = defineComponent({
   }
 })
 export const CdcInputNumber = defineComponent({ inheritAttrs: false, props: { ...modelProps, min: Number, max: Number }, emits: updateEvents,
-  setup: (props, { emit, attrs }) => () => h('input', { ...attrs, type: 'number', value: props.modelValue, min: props.min, max: props.max, disabled: props.disabled,
+  setup: (props, { emit, attrs }) => () => h('input', { ...attrs, type: 'number', value: props.modelValue ?? '', min: props.min, max: props.max, disabled: props.disabled,
     onInput: e => emit('update:modelValue', e.target.value === '' ? null : Number(e.target.value)), onChange: e => control(emit, e.target.value === '' ? null : Number(e.target.value)) }) })
 export const CdcOption = defineComponent({ props: { label: String, value: null, disabled: Boolean, brand: String }, setup: () => () => null })
 export const CdcSelect = defineComponent({

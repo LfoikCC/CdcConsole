@@ -83,20 +83,24 @@ public class OpenAiCompatibleClient implements AgentModelClient {
         payload.put("messages", messages);
         payload.put("stream", true);
         payload.put("stream_options", Map.of("include_usage", true));
-        payload.put("max_tokens", config.maxTokens());
+        if (config.maxTokens() > 0) payload.put("max_tokens", config.maxTokens());
         if (tools != null && !tools.isEmpty()) {
             payload.put("tools", tools);
             payload.put("tool_choice", "auto");
         }
         String body = json.writeValueAsString(payload);
 
-        var request = HttpRequest.newBuilder(URI.create(base + "/chat/completions"))
+        var builder = HttpRequest.newBuilder(URI.create(base + "/chat/completions"))
                 .timeout(Duration.ofSeconds(Math.max(30, config.timeoutSeconds())))
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + (config.apiKey() == null ? "" : config.apiKey()))
                 .header("Accept", "text/event-stream")
-                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                .build();
+                // 本地推理服务（MTPLX / Ollama / LM Studio）通常不校验密钥，空密钥时不要发
+                // "Bearer "，部分实现会因此直接 401。云端服务仍然照常带。
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        if (config.apiKey() != null && !config.apiKey().isBlank()) {
+            builder.header("Authorization", "Bearer " + config.apiKey().strip());
+        }
+        var request = builder.build();
 
         CompletableFuture<HttpResponse<java.io.InputStream>> future = CLIENT.sendAsync(
                 request, HttpResponse.BodyHandlers.ofInputStream());

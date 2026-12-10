@@ -16,7 +16,8 @@ public class AgentProperties {
     private String baseUrl = "";
     private String apiKey = "";
     private String model = "";
-    private int maxTokens = 2048;
+    /** 0 表示不限制：请求里不带 max_tokens，由模型服务按自身窗口决定。 */
+    private int maxTokens = 0;
     private int timeoutSeconds = 120;
     private int maxContextMessages = 20;
     private int maxContextChars = 24000;
