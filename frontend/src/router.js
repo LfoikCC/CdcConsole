@@ -12,7 +12,8 @@ import TaskWizardPage from './views/TaskWizardPage.vue'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: '/tasks' },
+    // 首页就是数据分析：进来先看数，其余应用从左上角切换
+    { path: '/', redirect: '/bi/dashboards' },
     { path: '/login', component: LoginView },
     { path: '/audit', component: AuditView, meta: { title: '审计日志' } },
     { path: '/tasks', component: TasksView, meta: { title: '同步任务' } },
@@ -56,8 +57,8 @@ const router = createRouter({
 router.beforeEach(async to => {
   const user = await checkIdentity()
   if (!user && to.path !== '/login') return { path:'/login', query:{redirect:to.fullPath} }
-  if (user && to.path === '/login') return '/tasks'
+  if (user && to.path === '/login') return '/bi/dashboards'
   // 用 meta 判断，而不是 endsWith('/edit')：后者会把 /dev/flows/5/edit 误判成同步任务的编辑页
-  if (user && !can('admin') && to.meta.requiresAdmin) return '/tasks'
+  if (user && !can('admin') && to.meta.requiresAdmin) return '/bi/dashboards'
 })
 export default router
