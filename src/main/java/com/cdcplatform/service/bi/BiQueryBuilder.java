@@ -514,7 +514,7 @@ public class BiQueryBuilder {
                     params.addAll(values);
                 }
                 case "BETWEEN" -> {
-                    List<Object> range = valuesOf(filter.value());
+                    List<Object> range = rangeValuesOf(filter.value());
                     Object from = range.isEmpty() ? null : range.get(0);
                     Object to = range.size() < 2 ? null : range.get(1);
                     if (from == null && to == null) {
@@ -523,13 +523,15 @@ public class BiQueryBuilder {
                     if (from != null && to != null) {
                         parts.add(column + " BETWEEN ? AND ?");
                         params.add(from);
-                        params.add(to);
+                        // 只给日期（2026-12-05）时右边界是当天 00:00:00，
+                        // 时间戳列（2026-12-05 14:30）会被排除掉，「今天」永远查不到数据。
+                        params.add(endOfDay(to));
                     } else if (from != null) {
                         parts.add(column + " >= ?");
                         params.add(from);
                     } else {
                         parts.add(column + " <= ?");
-                        params.add(to);
+                        params.add(endOfDay(to));
                     }
                 }
                 default -> {
@@ -680,6 +682,58 @@ public class BiQueryBuilder {
         }
         return new ArrayList<>(values);
     }
+
+    /**
+     * 区间用：保持原顺序、不做去重。
+     *
+     * <p>选「今天」时起止是同一个日期，用 {@link #valuesOf} 会被 LinkedHashSet 合并成
+     * 一个值，区间就退化成「只给了下限」，右边界补不到当天结束。
+     */
+    private static List<Object> rangeValuesOf(Object raw) {
+        List<Object> values = new ArrayList<>();
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                // 数字区间要保持原类型，别被转成字符串
+                if (item == null) {
+                    values.add(null);
+                } else if (item instanceof String text) {
+                    values.add(text.isBlank() ? null : text.trim());
+                } else {
+                    values.add(item);
+                }
+            }
+        } else if (raw != null) {
+            for (String part : String.valueOf(raw).split(",")) {
+                values.add(part.isBlank() ? null : part.trim());
+            }
+        }
+        return values;
+    }
+
+    /**
+     * 日期筛选的右边界：只给到「日」时补到当天 23:59:59.999。
+     *
+     * <p>数据库里 updated_at 这类列是时间戳，`BETWEEN '2026-12-05' AND '2026-12-05'`
+     * 实际等价于只匹配 00:00:00 那一瞬，选「今天」会一条数据都查不到。
+     *
+     * <p>右边界只要是纯日期就一律扩展，<b>不管起止是不是同一天</b>：以前只在同一天时补，
+     * 于是「最近 7 天」（2026-11-29 ~ 2026-12-05）这类结束于今天的区间照样把今天整天
+     * 排除在外——同一个筛选器叠一个「今天」就互相把结果抵消成空表。带时间的值原样保留。
+     */
+    static Object endOfDay(Object to) {
+        if (!(to instanceof String end) || end.isBlank()) return to;
+        String trimmed = end.trim();
+        if (!DATE_ONLY.matcher(trimmed).matches()) return to;
+        return trimmed + " 23:59:59.999";
+    }
+
+    /** 兼容旧调用名：语义已放宽为「右边界是纯日期就补到当天结束」。 */
+    static Object endOfDayIfSameDate(Object from, Object to) {
+        return endOfDay(to);
+    }
+
+    private static final java.util.regex.Pattern DATE_ONLY =
+            java.util.regex.Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
 
     private static String text(Object value) {
         if (value == null) {

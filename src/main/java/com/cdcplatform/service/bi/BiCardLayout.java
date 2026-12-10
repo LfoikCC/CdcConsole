@@ -72,6 +72,68 @@ public final class BiCardLayout {
         return place(existing, type);
     }
 
+    /**
+     * 把每一行右侧的空白摊给该行的卡片，让整行铺满 12 列。
+     *
+     * <p>「货架式」排布会留下零头：比如 6 列的柱图后面只塞得下 3 列的饼图，
+     * 右边就空 3 列，看起来像没生成完。这里在整批卡片排完之后统一补齐：
+     * 空白按各卡片原有宽度等比例分配（宽的多分、窄的少分），余数从最左侧起每张补 1 列。
+     *
+     * <p>只处理同一行、顶边与底边都一致的卡片；跨行或高度不齐的不动。
+     *
+     * @param cards 已排好位置的卡片（按任意顺序）
+     * @return 与入参同序的新列表；无空白时原样返回
+     */
+    public static List<BiCard> fillRows(List<BiCard> cards) {
+        if (cards == null || cards.isEmpty()) return cards;
+        List<BiCard> result = new ArrayList<>(cards);
+
+        // 按 (y, h) 分组：只有完全同高同顶的才算同一行
+        Map<String, List<Integer>> rows = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < result.size(); i++) {
+            BiCard card = result.get(i);
+            String key = card.y() + ":" + card.h();
+            rows.computeIfAbsent(key, k -> new ArrayList<>()).add(i);
+        }
+
+        for (List<Integer> indexes : rows.values()) {
+            if (indexes.size() < 2) continue;   // 单张卡片不拉伸，避免一张图被拉成整行
+            int right = 0;
+            for (int index : indexes) right = Math.max(right, result.get(index).x() + result.get(index).w());
+            int gap = COLUMNS - right;
+            if (gap <= 0) continue;
+
+            // 按原宽度等比例分配空白，余数从最左侧开始每张多给 1 列
+            int totalWidth = 0;
+            for (int index : indexes) totalWidth += result.get(index).w();
+            int assigned = 0;
+            int[] extra = new int[indexes.size()];
+            for (int i = 0; i < indexes.size(); i++) {
+                int width = result.get(indexes.get(i)).w();
+                extra[i] = (int) ((long) gap * width / totalWidth);
+                assigned += extra[i];
+            }
+            for (int i = 0; assigned < gap; i = (i + 1) % indexes.size()) {
+                extra[i]++;
+                assigned++;
+            }
+
+            // 从左到右重新排 x，保证相邻卡片首尾相接
+            int cursor = 0;
+            List<Integer> ordered = new ArrayList<>(indexes);
+            ordered.sort((a, b) -> Integer.compare(result.get(a).x(), result.get(b).x()));
+            for (int i = 0; i < ordered.size(); i++) {
+                int index = ordered.get(i);
+                BiCard card = result.get(index);
+                int width = card.w() + extra[indexes.indexOf(index)];
+                result.set(index, new BiCard(card.id(), card.type(), card.title(), card.datasetId(),
+                        cursor, card.y(), width, card.h(), card.config()));
+                cursor += width;
+            }
+        }
+        return result;
+    }
+
     /** 位置是否可用：范围合法且不与已有卡片相交。 */
     public static boolean overlaps(List<BiCard> existing, int x, int y, int w, int h) {
         if (existing == null) return false;

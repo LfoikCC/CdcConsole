@@ -193,7 +193,7 @@
 
 /* --------------------------------------------- 新建筛选器向导 */
 .bi-filter-types {
-  display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;
   padding: 24px 4px 12px;
 }
 .bi-filter-type {
@@ -222,6 +222,19 @@
 }
 .bi-quick-chip:hover { border-color: var(--brand); color: var(--brand); }
 .bi-quick-chip.active { border-color: var(--brand); background: var(--brand-subtle); color: var(--brand); }
+/* 属性配置里的「可选项」：勾选式，和筛选栏上的点选 chip 区分开 */
+.bi-quick-check {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--card); color: var(--fg); font-size: 11.5px; cursor: pointer;
+}
+.bi-quick-check:hover { border-color: var(--brand); }
+.bi-quick-check input { margin: 0; cursor: pointer; }
+/* 属性配置里的单行勾选（允许清除），与其它字段的标签行对齐 */
+.bi-fw2-check { display: flex; align-items: center; min-width: 0; }
+/* 筛选栏上的快捷日期区间：chips 直接平铺 */
+.bi-filter-quick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.bi-filter-quick .bi-quick-chip { height: 24px; padding: 0 8px; white-space: nowrap; }
 
 /* 组合条件 */
 .bi-combo-list { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
@@ -240,9 +253,73 @@
 .bi-fw2-field > .select-control, .bi-fw2-field > .input-control { width: 100%; }
 .bi-fw2-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .bi-fw2-inline > .input-control { flex: 1 1 0; min-width: 0; }
-/* 高度跟左栏拉齐：两栏底边在同一条线上，右边不会多出一截也不会短一截 */
+
+/* --------------------------------------------- 第三步：联动（目标卡片 + 关联字段） */
+.bi-fw3 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; padding: 16px 4px 4px; }
+.bi-fw3-col {
+  display: flex; flex-direction: column; min-width: 0; min-height: 320px; max-height: 380px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+}
+.bi-fw3-head {
+  display: flex; align-items: center; gap: 16px; padding: 9px 12px;
+  border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted-fg);
+}
+.bi-fw3-head .is-active { color: var(--brand); font-weight: 600; box-shadow: inset 0 -2px 0 var(--brand); }
+.bi-fw3-target { padding: 8px 12px 0; font-size: 12px; color: var(--muted-fg); }
+.bi-fw3-target strong { color: var(--fg); font-weight: 600; }
+.bi-fw3-search {
+  display: flex; align-items: center; gap: 6px; margin: 8px 12px 6px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--muted-fg);
+}
+.bi-fw3-search input { flex: 1; min-width: 0; height: 28px; border: 0; outline: 0; background: transparent; color: var(--fg); font-size: 12px; }
+.bi-fw3-tools { display: flex; align-items: center; gap: 10px; padding: 0 12px 6px; font-size: 12px; color: var(--muted-fg); }
+.bi-fw3-meta { margin-left: auto; }
+.bi-fw3-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg); cursor: pointer; }
+.bi-fw3-check input { margin: 0; cursor: pointer; }
+.bi-fw3-list { flex: 1; min-height: 0; overflow: auto; padding: 0 6px; }
+.bi-fw3-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
+  font-size: 12px; color: var(--fg); cursor: pointer;
+}
+.bi-fw3-item:hover { background: var(--muted); }
+.bi-fw3-item.is-checked { background: var(--brand-subtle); }
+.bi-fw3-item input { margin: 0; cursor: pointer; }
+.bi-fw3-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bi-fw3-kind { flex: 0 0 auto; color: var(--muted-fg); }
+.bi-fw3-kind.is-date { color: var(--brand); }
+.bi-fw3-kind.is-number { color: var(--success, #2f855a); }
+/* 按数据集分组的标题：跨数据集联动时靠它分段落 */
+.bi-fw3-group {
+  margin: 6px 0 2px; padding: 0 8px; font-size: 11px; font-weight: 600;
+  color: var(--muted-fg); text-transform: none;
+}
+.bi-fw3-fieldgroup + .bi-fw3-fieldgroup { border-top: 1px dashed var(--border); margin-top: 4px; }
+.bi-fw3-sub { margin-left: auto; font-weight: 400; font-size: 11px; color: var(--muted-fg); }
+.bi-fw3-same {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--muted-fg); font-size: 10.5px;
+}
+.bi-fw3-warn-inline { margin-left: 6px; font-weight: 400; color: var(--warning, #b7791f); }
+.bi-fw3-badge {
+  flex: 0 0 auto; padding: 1px 7px; border-radius: 999px;
+  background: var(--brand-subtle); color: var(--brand); font-size: 11px;
+}
+.bi-fw3-warn { margin: 0; padding: 6px 12px; font-size: 11.5px; color: var(--warning, #b7791f); }
+.bi-fw3-foot {
+  display: flex; align-items: center; gap: 6px; padding: 8px 12px;
+  border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-fg);
+}
+.bi-fw3-apply {
+  border: 0; background: transparent; color: var(--brand); font-size: 12px; cursor: pointer; padding: 0;
+}
+.bi-fw3-apply:hover { text-decoration: underline; }
+.bi-fw3-summary { font-size: 12px; color: var(--muted-fg); }
+.bi-fw3-clear { margin-left: 8px; border: 0; background: transparent; color: var(--brand); font-size: 12px; cursor: pointer; padding: 0; }
+.bi-fw3-clear:hover { text-decoration: underline; }
+/* 右侧「字段内容」自己滚，不撑高弹窗：50 个值能把整个弹窗顶到滚动，
+   左边的表单反而被推出视野。高度封顶后只有列表内部滚动。 */
 .bi-fw2-side {
-  display: flex; flex-direction: column; min-height: 260px;
+  display: flex; flex-direction: column; min-height: 260px; max-height: 320px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--card);
 }
 .bi-fw-hint { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--muted-fg); }

@@ -91,7 +91,8 @@ const DATASET_TYPE_BADGE = { TABLE: '直连库表', SQL: '自定义查询', EXCE
 const accountTypes = computed(() => new Map(accounts.value.map(item => [Number(item.id), item.accountType])))
 function brandOf(item) {
   if (!item) return ''
-  if (item.datasetType === 'EXCEL') return 'EXCEL'
+  // 离线数据集没有数据账户，类型本身就能决定图标
+  if (item.datasetType === 'EXCEL' || item.datasetType === 'EXTRACT') return item.datasetType
   return accountTypes.value.get(Number(item.accountId)) || ''
 }
 const switchDatasets = computed(() => props.datasets.filter(item => {

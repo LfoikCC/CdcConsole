@@ -16,10 +16,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 数据看板的持久层。与 {@code DevFlowRepository} 同一套约定：
@@ -302,17 +304,29 @@ public class BiDashboardRepository {
         }
     }
 
-    /** 整看板覆盖保存：删光重插。调用方负责先校验、再调用，并自行开事务。 */
+    /**
+     * 整看板覆盖保存：先删后插。调用方负责先校验、再调用，并自行开事务。
+     *
+     * <p><b>已有卡片的 id 必须原样保留</b>：卡片 id 是看板筛选器
+     * （{@code filters[].cardIds}）的唯一引用方式。以前每次保存都发新 id，
+     * 用户调一次布局、改一次卡片，筛选器的「指定的卡片」范围就全部指向已删除的行，
+     * 筛选静默失效——界面上筛了，数字和没筛一样。只有新增的卡片才分配新 id。
+     */
     public List<BiCard> replaceCards(long dashboardId, List<BiCard> cards) {
-        jdbc.sql("DELETE FROM bi_dashboard_card WHERE dashboard_id = :id").param("id", dashboardId).update();
+        Set<Long> alive = new HashSet<>();
         List<BiCard> saved = new ArrayList<>();
         int order = 0;
         for (BiCard card : cards) {
-            long id = nextId();
+            // id 已存在且属于这个看板才复用，否则（新增卡片、前端传来的脏 id）重新分配
+            long id = card.id() != null && card.id() > 0 && belongsTo(dashboardId, card.id())
+                    ? card.id()
+                    : nextId();
+            alive.add(id);
             jdbc.sql("""
-                            INSERT INTO bi_dashboard_card
+                            MERGE INTO bi_dashboard_card
                                 (id, dashboard_id, card_type, title, dataset_id, grid_x, grid_y, grid_w, grid_h,
                                  sort_order, config_json)
+                            KEY (id)
                             VALUES (:id, :dashboardId, :type, :title, :datasetId, :x, :y, :w, :h, :order, :config)""")
                     .param("id", id)
                     .param("dashboardId", dashboardId)
@@ -326,7 +340,23 @@ public class BiDashboardRepository {
             saved.add(new BiCard(id, card.type(), card.title(), card.datasetId(),
                     card.x(), card.y(), card.w(), card.h(), card.config()));
         }
+        // 只删这次没提交的卡片，即被用户删掉的那些
+        for (Long existing : cardIds(dashboardId)) {
+            if (alive.contains(existing)) continue;
+            jdbc.sql("DELETE FROM bi_dashboard_card WHERE id = :id").param("id", existing).update();
+        }
         return saved;
+    }
+
+    private boolean belongsTo(long dashboardId, long cardId) {
+        Long found = jdbc.sql("SELECT dashboard_id FROM bi_dashboard_card WHERE id = :id")
+                .param("id", cardId).query(Long.class).optional().orElse(null);
+        return found != null && found == dashboardId;
+    }
+
+    private List<Long> cardIds(long dashboardId) {
+        return jdbc.sql("SELECT id FROM bi_dashboard_card WHERE dashboard_id = :id")
+                .param("id", dashboardId).query(Long.class).list();
     }
 
     /**

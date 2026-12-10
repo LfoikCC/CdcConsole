@@ -113,6 +113,28 @@ class DashboardFiltersTest {
         assertThat(DashboardFilters.conditionsOf(range)).isEmpty();
     }
 
+    /**
+     * 快捷日期区间（quick）和日期同构：前端按当天把周期算成 from/to 再传过来，
+     * 后端只认起止。周期算法只在前端有一份，两边各算一次必然对不齐。
+     */
+    @Test
+    void quickRangeUsesTheDatesSentByTheClient() {
+        Map<String, Object> quick = filter("quick", "updated_at");
+        quick.put("quick", "last30");
+        quick.put("valueOp", "BETWEEN");
+        quick.put("from", "2026-11-07");
+        quick.put("to", "2026-12-06");
+
+        assertThat(DashboardFilters.conditionsOf(quick))
+                .containsExactly(condition("updated_at", "BETWEEN",
+                        java.util.Arrays.asList("2026-11-07", "2026-12-06")));
+
+        // 没选周期：前端传空起止，不参与过滤
+        quick.put("from", "");
+        quick.put("to", "");
+        assertThat(DashboardFilters.conditionsOf(quick)).isEmpty();
+    }
+
     @Test
     void comboDropsUnfinishedRows() {
         Map<String, Object> combo = filter("combo", "");
@@ -146,6 +168,27 @@ class DashboardFiltersTest {
         assertThat(DashboardFilters.appliesTo(select, 7L, null)).isFalse();
     }
 
+    /**
+     * 卡片被删了重建（AI 重新生成看板、手动删卡加卡）后，筛选器里存的是旧 id，
+     * 永远匹配不上。这时不能整条筛选静默失效——要退回「同数据集全部卡片」。
+     */
+    @Test
+    void emptyCardIdsFallsBackToWholeDataset() {
+        Map<String, Object> scoped = filter("select", "status");
+        scoped.put("values", List.of("已完成"));
+        scoped.put("scope", "cards");
+        scoped.put("cardIds", List.of());
+
+        assertThat(DashboardFilters.appliesTo(scoped, 7L, 101L)).isTrue();
+        assertThat(DashboardFilters.appliesTo(scoped, 7L, 999L)).isTrue();
+        // 数据集不同仍然不命中
+        assertThat(DashboardFilters.appliesTo(scoped, 8L, 101L)).isFalse();
+
+        // 字段缺失（老数据）同样按整数据集处理
+        scoped.remove("cardIds");
+        assertThat(DashboardFilters.appliesTo(scoped, 7L, 101L)).isTrue();
+    }
+
     @Test
     void conditionsCollectsOnlyMatchingFilters() {
         Map<String, Object> mine = filter("select", "status");
@@ -160,5 +203,44 @@ class DashboardFiltersTest {
 
         assertThat(DashboardFilters.conditions(List.of(mine, otherDataset, otherCard), 7L, 101L))
                 .containsExactly(condition("status", "IN", List.of("已完成")));
+    }
+
+    /**
+     * 联动映射：同一个筛选器接到别的数据集的卡片上时，条件里的列名要换成那个数据集的字段。
+     * 这一层是以后接全局参数（参数名 → 字段）的落点，必须先钉死。
+     */
+    @Test
+    void linksResolveColumnPerDataset() {
+        Map<String, Object> filter = filter("select", "status");
+        filter.put("values", List.of("已完成"));
+        filter.put("links", List.of(
+                Map.of("datasetId", 7, "column", "status"),
+                Map.of("datasetId", 8, "column", "order_status")));
+
+        assertThat(DashboardFilters.columnFor(filter, 7L)).isEqualTo("status");
+        assertThat(DashboardFilters.columnFor(filter, 8L)).isEqualTo("order_status");
+        assertThat(DashboardFilters.columnFor(filter, 9L)).isEmpty();
+
+        assertThat(DashboardFilters.conditionsOf(filter, 7L))
+                .containsExactly(condition("status", "IN", List.of("已完成")));
+        assertThat(DashboardFilters.conditionsOf(filter, 8L))
+                .containsExactly(condition("order_status", "IN", List.of("已完成")));
+        // 没链上的数据集：不产生条件，也不作用于它的卡片
+        assertThat(DashboardFilters.conditionsOf(filter, 9L)).isEmpty();
+        assertThat(DashboardFilters.appliesTo(filter, 9L, 105L)).isFalse();
+
+        assertThat(DashboardFilters.appliesTo(filter, 8L, 103L)).isTrue();
+        assertThat(DashboardFilters.conditions(List.of(filter), 8L, 103L))
+                .containsExactly(condition("order_status", "IN", List.of("已完成")));
+    }
+
+    @Test
+    void linksWithBlankColumnDoNotApply() {
+        Map<String, Object> filter = filter("select", "status");
+        filter.put("values", List.of("A"));
+        filter.put("links", List.of(Map.of("datasetId", 8, "column", " ")));
+
+        assertThat(DashboardFilters.appliesTo(filter, 8L, 103L)).isFalse();
+        assertThat(DashboardFilters.conditionsOf(filter, 8L)).isEmpty();
     }
 }

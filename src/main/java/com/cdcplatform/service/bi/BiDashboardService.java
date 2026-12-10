@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -207,11 +208,51 @@ public class BiDashboardService {
         if (published || !admin) {
             var snapshot = "PUBLISHED".equals(dashboard.status()) ? dashboards.published(id) : null;
             if (snapshot != null) {
-                return new Detail(withFilters(dashboard, snapshot.filters()), snapshot.cards());
+                return new Detail(withFilters(dashboard, repairFilterCardIds(snapshot.filters(), snapshot.cards())),
+                        snapshot.cards());
             }
             // 老数据没有快照：退回草稿，至少不会把已发布的看板显示成空的
         }
-        return new Detail(dashboard, dashboards.cards(id));
+        List<BiCard> cards = dashboards.cards(id);
+        return new Detail(withFilters(dashboard, repairFilterCardIds(dashboard.filters(), cards)), cards);
+    }
+
+    /**
+     * 修掉筛选器里已经失效的「指定卡片」范围。
+     *
+     * <p>老版本保存看板是「删光重插」，每次调布局卡片都会换一批新 id，筛选器的
+     * {@code cardIds} 于是全部指向已删除的行——界面上筛选器还在、值也填了，数字却和
+     * 没筛一样。这里按当前卡片列表把不存在的 id 剔掉；剔完为空就退回「同数据集全部卡片」，
+     * 宁可筛宽一点，也不要静默不筛。只在读的时候修，不改库里的原配置。
+     */
+    static List<Map<String, Object>> repairFilterCardIds(List<Map<String, Object>> filters, List<BiCard> cards) {
+        if (filters == null || filters.isEmpty()) return filters;
+        Set<Long> alive = new HashSet<>();
+        if (cards != null) for (BiCard card : cards) if (card.id() != null) alive.add(card.id());
+        List<Map<String, Object>> result = new ArrayList<>(filters.size());
+        for (Map<String, Object> filter : filters) {
+            if (filter == null) continue;
+            Map<String, Object> next = filter;
+            if ("cards".equals(String.valueOf(filter.get("scope"))) && filter.get("cardIds") instanceof List<?> ids) {
+                List<Object> kept = new ArrayList<>();
+                for (Object id : ids) {
+                    Long value = DashboardFilters.asLong(id);
+                    if (value != null && alive.contains(value)) kept.add(id);
+                }
+                if (kept.size() != ids.size()) {
+                    next = new LinkedHashMap<>(filter);
+                    if (kept.isEmpty()) {
+                        // 全部失效：退回整数据集，并清空 cardIds，让 UI 也显示「全部卡片」
+                        next.put("scope", "dataset");
+                        next.put("cardIds", List.of());
+                    } else {
+                        next.put("cardIds", kept);
+                    }
+                }
+            }
+            result.add(next);
+        }
+        return result;
     }
 
     /** 换一份筛选器，其余字段照抄：发布页的筛选器来自快照，不是草稿。 */
@@ -338,7 +379,8 @@ public class BiDashboardService {
         long started = System.currentTimeMillis();
         Detail detail = detail(id, admin, published);
         List<Map<String, Object>> dashboardFilters = runtimeFilters != null
-                ? runtimeFilters
+                // 前端回传的运行时筛选器同样可能带着旧卡片 id，一并修
+                ? repairFilterCardIds(runtimeFilters, detail.cards())
                 : (detail.dashboard().filters() == null ? List.of() : detail.dashboard().filters());
         List<CardData> results = new ArrayList<>();
         for (BiCard card : detail.cards()) {

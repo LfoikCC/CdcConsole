@@ -26,6 +26,15 @@ afterEach(() => {
 beforeEach(() => {
   api.mockReset()
   api.mockImplementation(path => {
+    if (path.startsWith('/datasets/8')) {
+      // 另一个数据集的字段名不一样：用来验证「没有同名字段」的提示
+      return Promise.resolve({
+        columns: [
+          { name: 'name', dataType: 'VARCHAR' },
+          { name: 'amount', dataType: 'DECIMAL(38,10)' }
+        ]
+      })
+    }
     if (path.startsWith('/datasets/')) {
       return Promise.resolve({
         columns: [
@@ -146,6 +155,51 @@ describe('筛选栏', () => {
     expect(updated.to).toMatch(/^\d{4}-12-31$/)
   })
 
+  it('快捷日期区间：栏上直接平铺周期 chips，点一下就换', async () => {
+    const filter = {
+      ...blankFilter('quick'), datasetId: 7, column: 'updated_at', name: '日期',
+      quick: 'last30', options: ['today', 'last7', 'last30']
+    }
+    const wrapper = mountBar([filter])
+
+    const chips = wrapper.findAll('.bi-filter-quick .bi-quick-chip')
+    // 只列勾选过的三个 + 允许清除时的「全部」
+    expect(chips.map(item => item.text())).toEqual(['全部', '今天', '最近 7 天', '最近 30 天'])
+    expect(chips.find(item => item.text() === '最近 30 天').classes()).toContain('active')
+
+    await chips.find(item => item.text() === '今天').trigger('click')
+    const updated = wrapper.emitted('update:filters').at(-1)[0][0]
+    expect(updated.quick).toBe('today')
+    expect(updated.from).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(updated.from).toBe(updated.to)
+  })
+
+  it('不允许清除时没有「全部」，再点一次已选周期也不会清空', async () => {
+    const filter = {
+      ...blankFilter('quick'), datasetId: 7, column: 'updated_at', name: '日期',
+      quick: 'today', options: ['today', 'last7'], clearable: false
+    }
+    const wrapper = mountBar([filter])
+
+    const chips = wrapper.findAll('.bi-filter-quick .bi-quick-chip')
+    expect(chips.map(item => item.text())).toEqual(['今天', '最近 7 天'])
+
+    // 再点一次当前选中的周期：没有清除，所以不产生任何变更
+    await chips.find(item => item.text() === '今天').trigger('click')
+    expect(wrapper.emitted('update:filters')).toBeUndefined()
+  })
+
+  it('不允许清除时，日期弹层不给「清空」', async () => {
+    const filter = {
+      ...blankFilter('date'), datasetId: 7, column: 'updated_at', name: '日期',
+      from: '2026-01-01', to: '2026-01-31', clearable: false
+    }
+    const wrapper = mountBar([filter])
+    await wrapper.find('.bi-filter-date').trigger('click')
+    const panel = wrapper.find('.bi-date-panel')
+    expect(panel.findAll('button').map(item => item.text())).not.toContain('清空')
+  })
+
   it('删除筛选器会整组回传', async () => {
     const first = { ...blankFilter('select'), datasetId: 7, column: 'a', name: 'A' }
     const second = { ...blankFilter('select'), datasetId: 7, column: 'b', name: 'B' }
@@ -204,59 +258,136 @@ describe('新建筛选器向导', () => {
   it('第一步是类型宫格，选完进属性配置', async () => {
     const wrapper = mountWizard()
     const types = wrapper.findAll('.bi-filter-type')
-    expect(types.map(item => item.text())).toEqual(['选择', '条件', '范围', '日期', '组合条件'])
+    expect(types.map(item => item.text()))
+      .toEqual(['选择', '条件', '范围', '日期', '快捷日期区间', '组合条件'])
 
     await types.find(item => item.text() === '范围').trigger('click')
     expect(wrapper.find('.bi-fw2').text()).toContain('比较方式')
   })
 
-  it('选完数据集和字段后能走到联动并提交', async () => {
+  it('日期类型的属性配置里不再有快捷 chips，周期只在默认值里出现一次', async () => {
+    const wrapper = mountWizard()
+    await wrapper.findAll('.bi-filter-type').find(item => item.text() === '日期').trigger('click')
+    await flushPromises()
+
+    const main = wrapper.find('.bi-fw2-main')
+    // 以前这里有一排「今天/昨天/最近 7 天…」的 chips，和默认值里的动态日期列表重复
+    expect(main.findAll('.bi-quick-chip')).toHaveLength(0)
+    expect(main.text()).toContain('区间')
+    // 默认值下拉提供「动态日期」
+    const selects = wrapper.findAll('.bi-fw2 .select-trigger')
+    await selects[selects.length - 1].trigger('click')
+    const labels = wrapper.findAll('.select-popover [role="option"]').map(item => item.text())
+    expect(labels).toEqual(['未设置', '固定值', '动态日期'])
+  })
+
+  it('快捷日期区间：可选项是勾选式，默认值只能从勾选项里挑', async () => {
+    const wrapper = mountWizard()
+    await wrapper.findAll('.bi-filter-type').find(item => item.text() === '快捷日期区间').trigger('click')
+    await flushPromises()
+
+    const main = wrapper.find('.bi-fw2-main')
+    expect(main.text()).toContain('可选项')
+    expect(main.text()).toContain('允许清除')
+    // 新建时全部周期都勾上
+    const checks = main.findAll('.bi-quick-check')
+    expect(checks).toHaveLength(8)
+
+    // 取消「今年」：可选周期少一个，默认值也不能再选它
+    await checks.find(item => item.text() === '今年').find('input').setValue(false)
+    const draft = wrapper.vm.draft
+    expect(draft.options).not.toContain('thisYear')
+    expect(draft.options).toHaveLength(7)
+
+    // 默认值下拉只有「未设置 / 指定周期」，没有「固定值」
+    const selects = wrapper.findAll('.bi-fw2 .select-trigger')
+    await selects[selects.length - 1].trigger('click')
+    const labels = wrapper.findAll('.select-popover [role="option"]').map(item => item.text())
+    expect(labels).toEqual(['未设置', '指定周期'])
+  })
+
+  it('第二步就能选关联字段，第三步默认关联同名字段', async () => {
     const wrapper = mountWizard()
     await wrapper.findAll('.bi-filter-type').find(item => item.text() === '条件').trigger('click')
 
-    // 0=数据集 1=联动字段 2=匹配方式 3=默认值
-    await wrapper.findAll('.bi-fw2 .select-trigger')[0].trigger('click')
+    // 第二步：数据集 + 关联字段两个下拉
+    const selects = wrapper.findAll('.bi-fw2-top .select-trigger')
+    expect(selects).toHaveLength(2)
+    await selects[0].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === 'Orders').trigger('click')
     await flushPromises()
-
-    await wrapper.findAll('.bi-fw2 .select-trigger')[1].trigger('click')
+    await wrapper.findAll('.bi-fw2-top .select-trigger')[1].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]')
       .find(item => item.text().includes('customer_name')).trigger('click')
+    await flushPromises()
 
     await wrapper.find('input[placeholder="留空则不过滤"]').setValue('张')
-
     await wrapper.findAll('button').find(item => item.text() === '下一步').trigger('click')
+    await flushPromises()
 
-    expect(wrapper.text()).toContain('作用范围')
-    await wrapper.findAll('button').find(item => item.text() === '保存').trigger('click')
+    // 第三步：左边卡片（自动关联默认开着），右边按数据集列出字段
+    expect(wrapper.find('.bi-fw3').exists()).toBe(true)
+    expect(wrapper.text()).toContain('选择目标卡片')
+    expect(wrapper.text()).toContain('默认关联同名字段')
+
+    await wrapper.findAll('button').find(item => item.text() === '完成').trigger('click')
 
     const submitted = wrapper.emitted('submit').at(-1)[0]
     expect(submitted.type).toBe('condition')
     expect(submitted.datasetId).toBe(7)
     expect(submitted.column).toBe('customer_name')
     expect(submitted.keyword).toBe('张')
-    expect(submitted.name).toBe('customer_name')
+    // 自动关联默认开着：作用于联动数据集的全部卡片
     expect(submitted.scope).toBe('dataset')
+    // 自己的数据集按同名字段链上
+    expect(submitted.links).toEqual([{ datasetId: 7, column: 'customer_name' }])
   })
 
-  it('限定卡片时只列出同数据集的卡片', async () => {
+  it('关掉自动关联后只作用于勾选的卡片', async () => {
     const wrapper = mountWizard()
     await wrapper.findAll('.bi-filter-type').find(item => item.text() === '选择').trigger('click')
-
-    await wrapper.findAll('.bi-fw2 .select-trigger')[0].trigger('click')
+    await wrapper.findAll('.bi-fw2-top .select-trigger')[0].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === 'Orders').trigger('click')
     await flushPromises()
-
-    await wrapper.findAll('.bi-fw2 .select-trigger')[1].trigger('click')
+    await wrapper.findAll('.bi-fw2-top .select-trigger')[1].trigger('click')
     await wrapper.findAll('.select-popover [role="option"]')
       .find(item => item.text().includes('customer_name')).trigger('click')
+    await flushPromises()
 
     await wrapper.findAll('button').find(item => item.text() === '下一步').trigger('click')
-    // 切到「指定的卡片」
-    await wrapper.findAll('.segmented button').find(item => item.text() === '指定的卡片').trigger('click')
 
-    const labels = wrapper.findAll('.bi-filter-card').map(item => item.text())
-    expect(labels).toEqual(['金额趋势', '明细'])
+    // 关掉自动关联：默认全选，再取消一张
+    await wrapper.find('.bi-fw3-foot input[type="checkbox"]').setValue(false)
+    await wrapper.findAll('.bi-fw3-item').find(item => item.text().includes('明细'))
+      .find('input').setValue(false)
+    await wrapper.findAll('button').find(item => item.text() === '完成').trigger('click')
+
+    const submitted = wrapper.emitted('submit').at(-1)[0]
+    expect(submitted.scope).toBe('cards')
+    expect(submitted.cardIds).toEqual([101, 103])
+  })
+
+  it('第三步列出所有数据集的卡片，并各自默认同名字段', async () => {
+    const wrapper = mountWizard()
+    await wrapper.findAll('.bi-filter-type').find(item => item.text() === '选择').trigger('click')
+    await wrapper.findAll('.bi-fw2-top .select-trigger')[0].trigger('click')
+    await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === 'Orders').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.bi-fw2-top .select-trigger')[1].trigger('click')
+    await wrapper.findAll('.select-popover [role="option"]')
+      .find(item => item.text().includes('customer_name')).trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(item => item.text() === '下一步').trigger('click')
+    await flushPromises()
+
+    // 两个数据集的卡片都在，按数据集分组
+    const groups = wrapper.findAll('.bi-fw3-group').map(item => item.text())
+    expect(groups.join('|')).toContain('Orders')
+    expect(groups.join('|')).toContain('Customers')
+
+    // 目标数据集都出现了，Customers 没有 customer_name 字段 → 提示没有同名字段
+    const body = wrapper.find('.bi-fw3').text()
+    expect(body).toContain('没有同名字段')
   })
 
   it('编辑已有筛选器直接停在属性配置', async () => {
@@ -269,7 +400,9 @@ describe('新建筛选器向导', () => {
   })
 
   it('默认值选固定值后随筛选器一起提交', async () => {
-    const filter = { ...blankFilter('condition'), datasetId: 7, column: 'customer_name', name: '客户' }
+    const filter = {
+      ...blankFilter('condition'), datasetId: 7, column: 'customer_name', name: '客户'
+    }
     const wrapper = mountWizard({ filter })
     await flushPromises()
 
@@ -283,12 +416,37 @@ describe('新建筛选器向导', () => {
     await wrapper.find('input[placeholder="留空表示默认不过滤"]').setValue('张')
 
     await wrapper.findAll('button').find(item => item.text() === '下一步').trigger('click')
-    await wrapper.findAll('button').find(item => item.text() === '保存').trigger('click')
+    await wrapper.findAll('button').find(item => item.text() === '完成').trigger('click')
 
     const submitted = wrapper.emitted('submit').at(-1)[0]
     expect(submitted.defaults.enabled).toBe(true)
     expect(submitted.defaults.keyword).toBe('张')
     // 默认值同时写进当前值，筛选栏首屏和编辑器预览才看得到
     expect(submitted.keyword).toBe('张')
+  })
+
+  it('没选关联字段就过不了第二步', async () => {
+    const wrapper = mountWizard()
+    await wrapper.findAll('.bi-filter-type').find(item => item.text() === '条件').trigger('click')
+    await wrapper.findAll('.bi-fw2-top .select-trigger')[0].trigger('click')
+    await wrapper.findAll('.select-popover [role="option"]').find(item => item.text() === 'Orders').trigger('click')
+    await flushPromises()
+
+    // 只选了数据集、没选字段：下一步禁用
+    const next = wrapper.findAll('button').find(item => item.text() === '下一步')
+    expect(next.attributes('disabled')).toBeDefined()
+  })
+
+  it('右侧字段内容面板高度封顶，列表自己滚', async () => {
+    const filter = { ...blankFilter('date'), datasetId: 7, column: 'updated_at', name: '日期' }
+    const wrapper = mountWizard({ filter })
+    await flushPromises()
+
+    const side = wrapper.find('.bi-fw2-side')
+    expect(side.exists()).toBe(true)
+    // 面板本身不撑高：内容再多也只是内部列表滚动
+    expect(side.element.style.maxHeight).toBe('')
+    const body = side.find('.bi-fw-side-body')
+    expect(body.exists()).toBe(true)
   })
 })

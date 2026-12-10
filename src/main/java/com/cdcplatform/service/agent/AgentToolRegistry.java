@@ -803,7 +803,7 @@ public class AgentToolRegistry {
             String column = item.path("column").asText("").trim();
             if (datasetId == null || column.isBlank()) continue;
             String type = item.path("type").asText("select").trim().toLowerCase(java.util.Locale.ROOT);
-            if (!List.of("select", "date", "range", "condition").contains(type)) type = "select";
+            if (!List.of("select", "date", "quick", "range", "condition").contains(type)) type = "select";
             String name = item.path("name").asText("");
             seq += 1;
             Map<String, Object> filter = new LinkedHashMap<>();
@@ -812,6 +812,7 @@ public class AgentToolRegistry {
             filter.put("name", name.isBlank() ? column : name);
             filter.put("datasetId", datasetId);
             filter.put("column", column);
+            filter.put("clearable", true);
             if ("select".equals(type)) {
                 filter.put("multiple", true);
                 filter.put("values", List.of());
@@ -824,6 +825,10 @@ public class AgentToolRegistry {
                 filter.put("from", "");
                 filter.put("to", "");
                 filter.put("quick", "");
+                if ("quick".equals(type)) {
+                    // 快捷日期区间：不给可选项就是全部可选，查询时按 from/to 走
+                    filter.put("options", List.of());
+                }
             }
             out.add(filter);
         }

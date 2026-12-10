@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyFilterDefaults, blankFilter, dashboardConditions, filterAppliesTo, filterConditions,
-  filterName, filterSummary, normalizeFilter, quickRange, withFilterDefaults
+  allQuickOptions, applyFilterDefaults, blankFilter, dashboardConditions, filterAppliesTo, filterConditions,
+  filterName, filterSummary, linkColumn, normalizeFilter, quickAllowed, quickLabel, quickRange, withFilterDefaults
 } from './biFilters'
 
 describe('看板筛选器：结构', () => {
@@ -124,10 +124,60 @@ describe('看板筛选器：作用范围', () => {
     expect(filterAppliesTo(scoped, 7, null)).toBe(false)
   })
 
+  it('cardIds 为空时退回整数据集，避免筛选静默失效', () => {
+    // 卡片删了重建后旧 id 全失效，界面上筛了、数字却没变，是最难查的一类问题
+    const scoped = { ...filter, scope: 'cards', cardIds: [] }
+    expect(filterAppliesTo(scoped, 7, 101)).toBe(true)
+    expect(filterAppliesTo(scoped, 7, 999)).toBe(true)
+    expect(filterAppliesTo(scoped, 8, 101)).toBe(false)
+    // 老数据可能整条 cardIds 都没有
+    const legacy = { ...filter, scope: 'cards' }
+    delete legacy.cardIds
+    expect(filterAppliesTo(legacy, 7, 101)).toBe(true)
+  })
+
   it('汇总某张卡要带的条件', () => {
     const other = { ...blankFilter('condition'), datasetId: 8, column: 'name', keyword: '张' }
     expect(dashboardConditions([filter, other], 7, 101))
       .toEqual([{ column: 'status', op: 'IN', value: ['已完成'] }])
+  })
+})
+
+describe('看板筛选器：联动映射', () => {
+  const base = {
+    ...blankFilter('select'), datasetId: 7, column: 'status', values: ['已完成'],
+    links: [
+      { datasetId: 7, column: 'status' },
+      { datasetId: 8, column: 'order_status' }
+    ]
+  }
+
+  it('配了 links 就按目标数据集的字段翻译条件', () => {
+    expect(filterConditions(base, 7)).toEqual([{ column: 'status', op: 'IN', value: ['已完成'] }])
+    // 另一个数据集用同名之外的字段，条件里的列名要跟着换
+    expect(filterConditions(base, 8)).toEqual([{ column: 'order_status', op: 'IN', value: ['已完成'] }])
+    // 没链上的数据集不产生条件
+    expect(filterConditions(base, 9)).toEqual([])
+  })
+
+  it('links 决定作用范围：没链上的数据集不作用', () => {
+    expect(filterAppliesTo(base, 7, 101)).toBe(true)
+    expect(filterAppliesTo(base, 8, 103)).toBe(true)
+    expect(filterAppliesTo(base, 9, 105)).toBe(false)
+  })
+
+  it('没有 links 的老配置仍然只作用于自己的数据集', () => {
+    const legacy = { ...blankFilter('select'), datasetId: 7, column: 'status', values: ['A'], links: [] }
+    expect(linkColumn(legacy, 7)).toBe('status')
+    expect(linkColumn(legacy, 8)).toBe('')
+    expect(filterAppliesTo(legacy, 7, 101)).toBe(true)
+    expect(filterAppliesTo(legacy, 8, 103)).toBe(false)
+  })
+
+  it('links 里字段为空等于没链上', () => {
+    const blank = { ...base, links: [{ datasetId: 8, column: '' }] }
+    expect(filterAppliesTo(blank, 8, 103)).toBe(false)
+    expect(filterConditions(blank, 8)).toEqual([])
   })
 })
 
@@ -200,5 +250,66 @@ describe('看板筛选器：快捷日期与文案', () => {
       .toBe('status 排除 A')
     expect(filterSummary({ ...blankFilter('date'), column: 'updated_at', from: '2026-01-01', to: '2026-06-30' }))
       .toBe('updated_at：2026-01-01 ~ 2026-06-30')
+  })
+})
+
+describe('看板筛选器：快捷日期区间', () => {
+  const today = new Date(2026, 10, 6) // 2026-11-06
+
+  it('新筛选器默认允许清除，可选项给全', () => {
+    const filter = blankFilter('quick')
+    expect(filter.clearable).toBe(true)
+    expect(allQuickOptions()).toContain('last30')
+    // 老配置没有 options：按全部可选处理
+    expect(quickAllowed({ ...filter, options: [] }, 'thisYear')).toBe(true)
+    expect(quickAllowed({ ...filter, options: ['today'] }, 'thisYear')).toBe(false)
+    expect(quickAllowed({ ...filter, options: ['today'] }, 'today')).toBe(true)
+  })
+
+  it('翻译成查询条件：和日期同构，都走 BETWEEN', () => {
+    const filter = {
+      ...blankFilter('quick'), column: 'updated_at', quick: 'thisMonth',
+      from: '2026-11-01', to: '2026-11-30'
+    }
+    expect(filterConditions(filter))
+      .toEqual([{ column: 'updated_at', op: 'BETWEEN', value: ['2026-11-01', '2026-11-30'] }])
+    // 没选周期就不过滤
+    expect(filterConditions({ ...filter, quick: '', from: '', to: '' })).toEqual([])
+  })
+
+  it('每次打开都按当天重算，不受存下来的死区间影响', () => {
+    // 上个月存的「最近 30 天」，今天打开要重新落到今天往前 30 天
+    const filter = {
+      ...blankFilter('quick'), column: 'updated_at', quick: 'last30',
+      from: '2026-10-01', to: '2026-10-30'
+    }
+    expect(withFilterDefaults(filter, today)).toMatchObject({
+      quick: 'last30', from: '2026-10-08', to: '2026-11-06'
+    })
+  })
+
+  it('默认值优先于配置里存的周期', () => {
+    const filter = { ...blankFilter('quick'), column: 'updated_at', quick: 'today' }
+    filter.defaults = { ...filter.defaults, enabled: true, quick: 'thisYear' }
+    expect(withFilterDefaults(filter, today)).toMatchObject({
+      quick: 'thisYear', from: '2026-01-01', to: '2026-12-31'
+    })
+  })
+
+  it('默认周期被移出可选项时退回「全部」，不会存一个选不到的值', () => {
+    const filter = { ...blankFilter('quick'), column: 'updated_at', quick: 'thisYear', options: ['today'] }
+    filter.defaults = { ...filter.defaults, enabled: true, quick: 'thisYear' }
+    expect(withFilterDefaults(filter, today)).toMatchObject({ quick: '', from: '', to: '' })
+  })
+
+  it('摘要和文案', () => {
+    expect(quickLabel({ quick: '' })).toBe('全部')
+    expect(quickLabel({ quick: 'last7' })).toBe('最近 7 天')
+    expect(filterSummary({
+      ...blankFilter('quick'), column: 'updated_at', quick: 'last7',
+      from: '2026-10-31', to: '2026-11-06'
+    })).toBe('updated_at：最近 7 天（2026-10-31 ~ 2026-11-06）')
+    expect(filterSummary({ ...blankFilter('quick'), column: 'updated_at', quick: '' }))
+      .toBe('updated_at：全部')
   })
 })

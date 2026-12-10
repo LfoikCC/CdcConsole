@@ -689,5 +689,5 @@ function markDirty() {
                  default-type="bar" @create="createCard"/>
 
   <FilterWizard v-model="filterWizardOpen" :filter="editingFilter"
-                :datasets="datasets" :cards="cards" @submit="submitFilter"/>
+                :datasets="datasets" :cards="cards" :filters="filters" @submit="submitFilter"/>
 </template>

@@ -15,7 +15,9 @@ const props = defineProps({
   column: { type: String, default: '' },
   multiple: { type: Boolean, default: true },
   modelValue: { type: Array, default: () => [] },
-  exclude: { type: Boolean, default: false }
+  exclude: { type: Boolean, default: false },
+  /** 允许清除：关掉后不给「全部」选项和「清空」按钮，使用者必须选一个值。 */
+  clearable: { type: Boolean, default: true }
 })
 const emit = defineEmits(['update:modelValue', 'update:exclude'])
 
@@ -59,7 +61,7 @@ const selected = computed(() => {
 /** 触发器上的文案：没选就是「全部」，选多了显示前两项 + 数量。 */
 const label = computed(() => {
   const values = selected.value
-  if (!values.length) return '全部'
+  if (!values.length) return props.clearable ? '全部' : '未选择'
   const head = values.slice(0, 2).join('、')
   return values.length > 2 ? `${head} 等 ${values.length} 项` : head
 })
@@ -172,8 +174,8 @@ watch(() => [props.datasetId, props.column], load, { immediate: true })
       </div>
 
       <div class="bi-fv-list">
-        <!-- 单选：第一项「全部」＝不过滤，选中项浅底高亮 -->
-        <button v-if="!multiple" type="button" class="bi-fv-item is-single"
+        <!-- 单选：第一项「全部」＝不过滤，选中项浅底高亮；不允许清除时就没有这一项 -->
+        <button v-if="!multiple && clearable" type="button" class="bi-fv-item is-single"
                 :class="{ 'is-checked': !selected.length }" @click="pick('')">
           <span>全部</span>
         </button>
@@ -194,7 +196,7 @@ watch(() => [props.datasetId, props.column], load, { immediate: true })
       </div>
 
       <div v-if="multiple" class="bi-fv-foot">
-        <button type="button" class="btn btn-ghost btn-sm" @click="clear">清空</button>
+        <button v-if="clearable" type="button" class="btn btn-ghost btn-sm" @click="clear">清空</button>
         <span style="flex:1"/>
         <button type="button" class="btn btn-primary btn-sm" @click="open = false">完成</button>
       </div>

@@ -8,7 +8,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CalendarDays, ChevronDown, Filter, Pencil, Plus, X } from 'lucide-vue-next'
 import FilterValues from './FilterValues.vue'
-import { QUICK_RANGES, filterName, filterSummary, quickRange } from './biFilters'
+import { QUICK_RANGES, filterName, filterSummary, quickAllowed, quickRange } from './biFilters'
 
 const props = defineProps({
   filters: { type: Array, default: () => [] },
@@ -35,6 +35,26 @@ function remove(filter) {
 function applyQuick(filter, value) {
   const [from, to] = quickRange(value)
   patch(filter, { quick: value, from, to })
+}
+
+/** 「允许清除」关掉后，使用者不能把筛选器清回「全部」；老配置没这个字段按允许处理。 */
+function clearable(filter) {
+  return filter?.clearable !== false
+}
+
+/** 快捷日期区间在栏上平铺的周期：只列勾选过的；没勾过就是全部。 */
+function quickOptionsOf(filter) {
+  return QUICK_RANGES.filter(item => quickAllowed(filter, item.value))
+}
+
+/** 选中一个周期；再点一次已选中的周期就是清空（仅在允许清除时）。 */
+function pickQuick(filter, value) {
+  if (filter.quick === value) {
+    if (!clearable(filter)) return
+    patch(filter, { quick: '', from: '', to: '' })
+    return
+  }
+  applyQuick(filter, value)
 }
 
 const activeCount = computed(() => props.filters.length)
@@ -138,7 +158,7 @@ onBeforeUnmount(() => {
         <div v-if="filter.type === 'select'" class="bi-filter-control">
           <FilterValues :dataset-id="filter.datasetId" :column="filter.column"
                         :multiple="filter.multiple" :model-value="filter.values || []"
-                        :exclude="!!filter.exclude"
+                        :exclude="!!filter.exclude" :clearable="clearable(filter)"
                         @update:model-value="value => patch(filter, { values: value })"
                         @update:exclude="value => patch(filter, { exclude: value })"/>
         </div>
@@ -176,6 +196,17 @@ onBeforeUnmount(() => {
             <CalendarDays :size="12"/>
             <span>{{ dateLabel(filter) }}</span>
           </button>
+        </div>
+
+        <!-- 快捷日期区间：周期直接平铺成 chips，点一下就换 -->
+        <div v-else-if="filter.type === 'quick'" class="bi-filter-control">
+          <div class="bi-filter-quick">
+            <button v-if="clearable(filter)" type="button" class="bi-quick-chip"
+                    :class="{ active: !filter.quick }" @click="pickQuick(filter, '')">全部</button>
+            <button v-for="item in quickOptionsOf(filter)" :key="item.value" type="button"
+                    class="bi-quick-chip" :class="{ active: filter.quick === item.value }"
+                    @click="pickQuick(filter, item.value)">{{ item.label }}</button>
+          </div>
         </div>
 
         <!-- 组合条件：摘要 + 进编辑 -->
@@ -217,7 +248,7 @@ onBeforeUnmount(() => {
                  @input="event => activeFilter && patch(activeFilter, { to: event.target.value, quick: '' })">
         </div>
         <div class="bi-date-actions">
-          <button type="button" class="btn btn-ghost btn-sm"
+          <button v-if="clearable(activeFilter || {})" type="button" class="btn btn-ghost btn-sm"
                   @click="activeFilter && patch(activeFilter, { from: '', to: '', quick: '' })">清空</button>
           <span style="flex:1"/>
           <button type="button" class="btn btn-primary btn-sm" @click="dateOpen = ''">完成</button>

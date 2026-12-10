@@ -20,13 +20,43 @@ public final class DashboardFilters {
     private DashboardFilters() {
     }
 
-    /** 某个筛选器是否作用到这张卡：同数据集，且落在作用范围内。 */
+    /**
+     * 这个筛选器在某个数据集上用哪个字段。
+     *
+     * <p>筛选器自己绑一个数据集 + 字段，但「联动」可以把它接到别的数据集的卡片上：
+     * {@code links} 里每一项就是「那个数据集用它的哪个字段」。没配 links 的老配置退回原行为。
+     * 返回空串表示不作用于这个数据集。
+     *
+     * <p>这一层刻意做成一维的 datasetId → column 映射，以后接全局参数（参数名 → 字段）
+     * 只需要再加一个解析来源，调用方不用改。
+     */
+    public static String columnFor(Map<String, Object> filter, Long datasetId) {
+        if (filter == null) return "";
+        if (filter.get("links") instanceof List<?> links && !links.isEmpty()) {
+            for (Object item : links) {
+                if (!(item instanceof Map<?, ?> link)) continue;
+                if (!Objects.equals(asLong(link.get("datasetId")), datasetId)) continue;
+                return text(link.get("column")).trim();
+            }
+            return "";
+        }
+        return Objects.equals(asLong(filter.get("datasetId")), datasetId)
+                ? text(filter.get("column")).trim() : "";
+    }
+
+    /**
+     * 某个筛选器是否作用到这张卡：能解析出字段，且落在作用范围内。
+     *
+     * <p>{@code scope=cards} 但 cardIds 为空时按「全部卡片」处理：卡片被删了重建
+     * （AI 重新生成看板、手动删卡加卡）后，旧 ID 永远匹配不上，整条筛选会静默失效——
+     * 界面上看着筛了、数字却和没筛一样。宁可筛宽一点也不筛空。
+     */
     public static boolean appliesTo(Map<String, Object> filter, Long datasetId, Long cardId) {
         if (filter == null) return false;
-        if (!Objects.equals(asLong(filter.get("datasetId")), datasetId)) return false;
+        if (columnFor(filter, datasetId).isEmpty()) return false;
         if (!"cards".equals(String.valueOf(filter.get("scope")))) return true;
+        if (!(filter.get("cardIds") instanceof List<?> ids) || ids.isEmpty()) return true;
         if (cardId == null) return false;
-        if (!(filter.get("cardIds") instanceof List<?> ids)) return false;
         for (Object id : ids) {
             if (Objects.equals(asLong(id), cardId)) return true;
         }
@@ -39,17 +69,22 @@ public final class DashboardFilters {
         if (filters == null) return result;
         for (Map<String, Object> filter : filters) {
             if (!appliesTo(filter, datasetId, cardId)) continue;
-            result.addAll(conditionsOf(filter));
+            result.addAll(conditionsOf(filter, datasetId));
         }
         return result;
     }
 
-    /** 一个筛选器 → 若干条条件。 */
+    /** 一个筛选器 → 若干条条件（按筛选器自己的数据集解析字段）。 */
     public static List<Map<String, Object>> conditionsOf(Map<String, Object> filter) {
+        return conditionsOf(filter, asLong(filter == null ? null : filter.get("datasetId")));
+    }
+
+    /** 一个筛选器 → 若干条条件；column 按目标数据集解析，跨数据集联动才拿得到对字段。 */
+    public static List<Map<String, Object>> conditionsOf(Map<String, Object> filter, Long datasetId) {
         List<Map<String, Object>> result = new ArrayList<>();
         if (filter == null) return result;
         String type = String.valueOf(filter.get("type"));
-        String column = text(filter.get("column"));
+        String column = columnFor(filter, datasetId);
         switch (type) {
             case "select" -> {
                 if (column.isEmpty()) return result;
@@ -71,8 +106,10 @@ public final class DashboardFilters {
                 Map<String, Object> single = conditionOf(column, text(filter.get("op")), text(filter.get("keyword")));
                 if (single != null) result.add(single);
             }
-            case "range", "date" -> {
+            case "range", "date", "quick" -> {
                 if (column.isEmpty()) return result;
+                // quick（快捷日期区间）与 date 同构：前端按当天把周期算成 from/to 再传过来，
+                // 后端只认起止，不重复实现一套周期算法——两边各算一次必然对不齐。
                 Map<String, Object> single = rangeOf(column, text(filter.get("valueOp")), filter.get("from"), filter.get("to"));
                 if (single != null) result.add(single);
             }

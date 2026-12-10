@@ -195,6 +195,42 @@ class BiQueryBuilderTest {
         assertThat(empty.sql()).doesNotContain("WHERE");
     }
 
+    /**
+     * 选「今天」时后端收到的是 from=to=2026-12-05。
+     * 时间戳列必须把右边界补到当天结束，否则一条数据都查不到。
+     */
+    @Test
+    void sameDayDateRangeCoversWholeDay() {
+        var sameDay = builder.build(mysqlTable(),
+                new CardConfig(List.of(), List.of(new Metric("amount", "SUM", null)),
+                        List.of(new Filter("status", "BETWEEN", List.of("2026-12-05", "2026-12-05"))),
+                        null, 10), 5000);
+        assertThat(sameDay.sql()).contains("BETWEEN ? AND ?");
+        assertThat(sameDay.params()).containsExactly("2026-12-05", "2026-12-05 23:59:59.999");
+
+        // 跨天区间：右边界同样要补到当天结束，否则「最近 7 天」会把今天整天排除在外
+        var crossDay = builder.build(mysqlTable(),
+                new CardConfig(List.of(), List.of(new Metric("amount", "SUM", null)),
+                        List.of(new Filter("status", "BETWEEN", List.of("2026-12-01", "2026-12-05"))),
+                        null, 10), 5000);
+        assertThat(crossDay.params()).containsExactly("2026-12-01", "2026-12-05 23:59:59.999");
+
+        // 只给上限也要补到当天结束
+        var toOnly = builder.build(mysqlTable(),
+                new CardConfig(List.of(), List.of(new Metric("amount", "SUM", null)),
+                        List.of(new Filter("status", "BETWEEN", List.of("", "2026-12-05"))),
+                        null, 10), 5000);
+        assertThat(toOnly.sql()).contains("<= ?");
+        assertThat(toOnly.params()).containsExactly("2026-12-05 23:59:59.999");
+
+        // 带时分秒的值原样保留
+        var withTime = builder.build(mysqlTable(),
+                new CardConfig(List.of(), List.of(new Metric("amount", "SUM", null)),
+                        List.of(new Filter("status", "BETWEEN", List.of("2026-12-05 08:00", "2026-12-05 08:00"))),
+                        null, 10), 5000);
+        assertThat(withTime.params()).containsExactly("2026-12-05 08:00", "2026-12-05 08:00");
+    }
+
     @Test
     void selectsFromAListOfValues() {
         var plan = builder.build(mysqlTable(),

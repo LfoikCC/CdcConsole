@@ -80,7 +80,8 @@ const defaultScope = computed(() => (pageCount.value ? 'page' : 'all'))
 /** 库表看账户类型，Excel 直接给 Excel 图标 */
 function brandOf(item) {
   if (!item) return ''
-  if (item.datasetType === 'EXCEL') return 'EXCEL'
+  // 离线数据集没有数据账户，类型本身就能决定图标
+  if (item.datasetType === 'EXCEL' || item.datasetType === 'EXTRACT') return item.datasetType
   return accountTypes.value.get(Number(item.accountId)) || ''
 }
 

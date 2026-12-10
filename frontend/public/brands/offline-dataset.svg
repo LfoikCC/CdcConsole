@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="离线数据集">
+  <rect x="2" y="3" width="20" height="18" rx="3" fill="#2F6FE4"/>
+  <g stroke="#ffffff" stroke-width="1.6" fill="none" stroke-linecap="round">
+    <ellipse cx="12" cy="8.2" rx="5.4" ry="2.1"/>
+    <path d="M6.6 8.2v4.2c0 1.16 2.42 2.1 5.4 2.1s5.4-.94 5.4-2.1V8.2"/>
+  </g>
+  <path d="M12 13.4v5.1m0 0-2.1-2.1m2.1 2.1 2.1-2.1" stroke="#ffffff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

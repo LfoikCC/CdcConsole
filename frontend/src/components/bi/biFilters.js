@@ -2,8 +2,13 @@
  * 看板筛选器：类型定义、条件翻译、文案。
  *
  * <p>结构参考观远 BI 的页面筛选器，但只保留我们查询层能落地的几种：
- * 选择、条件、范围、日期、组合条件。树状需要多级层级配置、参数需要参数体系，
- * 这两项目前没有对应能力，先不做半成品。
+ * 选择、条件、范围、日期、快捷日期区间、组合条件。树状需要多级层级配置、
+ * 参数需要参数体系，这两项目前没有对应能力，先不做半成品。
+ *
+ * <p>「日期」和「快捷日期区间」是两种类型，不是一种类型的两个控件：
+ * 日期给用户一个日历去框一段任意区间；快捷日期区间只在预先勾好的几个周期里点选。
+ * 早先把两者塞在同一个日期类型里（快捷 chips + 区间 + 默认值里的动态日期），
+ * 同一个「今天/最近 30 天」列表在属性配置里出现两次，用户分不清哪个才是生效的。
  *
  * <p>筛选器存成对象而不是 `{column, op, value}` 三元组：只有三元组的话
  * 前端没法把它渲染成一个控件（不知道是下拉、输入框还是日期区间）。
@@ -13,7 +18,8 @@ export const FILTER_TYPES = [
   { value: 'select', label: '选择', hint: '从字段的取值列表里勾选' },
   { value: 'condition', label: '条件', hint: '输入关键词做模糊匹配' },
   { value: 'range', label: '范围', hint: '按数值区间过滤' },
-  { value: 'date', label: '日期', hint: '快捷日期或自定义区间' },
+  { value: 'date', label: '日期', hint: '用日历框一段任意区间' },
+  { value: 'quick', label: '快捷日期区间', hint: '只在几个预设周期里点选' },
   { value: 'combo', label: '组合条件', hint: '多个条件同时满足' }
 ]
 
@@ -78,11 +84,15 @@ export function blankFilter(type = 'select') {
     // 条件
     op: 'CONTAINS',
     keyword: '',
-    // 范围 / 日期
-    valueOp: type === 'date' ? 'BETWEEN' : 'BETWEEN',
+    // 范围 / 日期 / 快捷日期区间
+    valueOp: 'BETWEEN',
     from: '',
     to: '',
     quick: '',
+    /** 快捷日期区间：使用者能点选的周期。空数组表示不限制（全部可选）。 */
+    options: [],
+    /** 允许清除：关掉后使用者不能把筛选器清回「全部」，界面上也不给清空入口。 */
+    clearable: true,
     // 组合条件
     logic: 'AND',
     conditions: [],
@@ -90,11 +100,22 @@ export function blankFilter(type = 'select') {
     defaults: blankDefaults(),
     // 联动
     scope: 'dataset',
-    cardIds: []
+    cardIds: [],
+    /**
+     * 联动映射：`{datasetId, column}`，这个筛选器在那个数据集上用哪个字段。
+     * 空数组 / 不存在 = 老行为，只作用于自己的数据集、用自己的字段。
+     * 第三步默认按「同名字段」自动填，之后全局参数也走这一层解析。
+     */
+    links: []
   }
 }
 
-/** 默认值骨架：五种类型共用一套字段，按类型取用其中几项。 */
+/** 联动映射里某个数据集用的字段；没链上返回空串。 */
+export function linkOf(filter, datasetId) {
+  return (filter?.links || []).find(item => item && Number(item.datasetId) === Number(datasetId)) || null
+}
+
+/** 默认值骨架：六种类型共用一套字段，按类型取用其中几项。 */
 export function blankDefaults() {
   return {
     enabled: false,
@@ -105,9 +126,27 @@ export function blankDefaults() {
     // 范围 / 日期固定值
     from: '',
     to: '',
-    // 日期动态值（最近 30 天这类，打开时按当天算）
+    // 日期动态值 / 快捷日期区间的默认周期（最近 30 天这类，打开时按当天算）
     quick: ''
   }
+}
+
+/** 快捷日期区间默认可选全部周期：新建时不勾选等于没限制，用起来最省事。 */
+export function allQuickOptions() {
+  return QUICK_RANGES.map(item => item.value)
+}
+
+/** 某个周期在不在可选范围内；老配置没有 options 时按全部可选处理。 */
+export function quickAllowed(filter, value) {
+  const options = filter?.options
+  if (!Array.isArray(options) || !options.length) return true
+  return options.some(item => String(item) === String(value))
+}
+
+/** 快捷日期区间的当前周期文案：没选就是「全部」。 */
+export function quickLabel(filter) {
+  if (!filter?.quick) return '全部'
+  return QUICK_RANGES.find(item => item.value === filter.quick)?.label || filter.quick
 }
 
 /** 把历史数据（上一版的 {datasetId, column, op, value}）补成新结构，老看板打开不报错。 */
@@ -194,13 +233,35 @@ function rangeOf(column, op, from, to) {
 }
 
 /**
+ * 这个筛选器在某个数据集上用哪个字段。
+ *
+ * <p>筛选器自己绑一个数据集 + 字段（第二步），但第三步可以把它联动到别的数据集的卡片上：
+ * `links` 里每一项就是「这个数据集用它的哪个字段」。没配 links 的老配置退回原行为——
+ * 只作用于自己的数据集，用自己的字段。
+ *
+ * <p>返回空串表示「不作用于这个数据集」。这一层刻意做成一维的 datasetId → column 映射，
+ * 以后接全局参数（参数名 → 字段）时只需要再加一个解析来源，不用改调用方。
+ */
+export function linkColumn(filter, datasetId) {
+  if (!filter) return ''
+  const links = filter.links
+  if (Array.isArray(links) && links.length) {
+    const hit = links.find(item => item && Number(item.datasetId) === Number(datasetId))
+    return hit?.column || ''
+  }
+  return Number(filter.datasetId) === Number(datasetId) ? (filter.column || '') : ''
+}
+
+/**
  * 一个筛选器 → 后端条件数组。
  *
  * <p>没填完的条件一律返回空数组：筛选器刚添加、值还空着的时候不能把卡片筛成空表。
+ *
+ * @param datasetId 这条条件是给哪个数据集的卡用的；不传就按筛选器自己的数据集解析字段
  */
-export function filterConditions(filter) {
+export function filterConditions(filter, datasetId = filter?.datasetId) {
   if (!filter) return []
-  const column = filter.column
+  const column = linkColumn(filter, datasetId)
   switch (filter.type) {
     case 'select': {
       if (!column) return []
@@ -217,7 +278,8 @@ export function filterConditions(filter) {
       return single ? [single] : []
     }
     case 'range':
-    case 'date': {
+    case 'date':
+    case 'quick': {
       if (!column) return []
       const single = rangeOf(column, filter.valueOp, filter.from, filter.to)
       return single ? [single] : []
@@ -233,12 +295,22 @@ export function filterConditions(filter) {
   }
 }
 
-/** 这个筛选器会不会作用到某张卡：同数据集，且落在作用范围内。 */
+/**
+ * 这个筛选器会不会作用到某张卡：能解析出字段，且落在作用范围内。
+ *
+ * <p>`scope === 'cards'` 但 cardIds 全是失效 ID（卡片删了重建、AI 重新生成了看板，
+ * 旧 ID 就永远匹配不上）时，整条筛选会静默失效——界面上看着筛了，数字却和没筛一样。
+ * 这种情况按「全部卡片」处理，宁可筛宽一点也不筛空。
+ */
 export function filterAppliesTo(filter, datasetId, cardId) {
-  if (!filter || Number(filter.datasetId) !== Number(datasetId)) return false
+  if (!filter) return false
+  // 配了 links 就以 links 为准：没链上的数据集一律不作用
+  if (!linkColumn(filter, datasetId)) return false
   if (filter.scope === 'cards') {
+    const ids = filter.cardIds || []
+    if (!ids.length) return true
     if (cardId == null) return false
-    return (filter.cardIds || []).some(id => Number(id) === Number(cardId))
+    return ids.some(id => Number(id) === Number(cardId))
   }
   return true
 }
@@ -247,7 +319,7 @@ export function filterAppliesTo(filter, datasetId, cardId) {
 export function dashboardConditions(filters, datasetId, cardId) {
   return (filters || [])
     .filter(item => filterAppliesTo(item, datasetId, cardId))
-    .flatMap(filterConditions)
+    .flatMap(item => filterConditions(item, datasetId))
 }
 
 /**
@@ -255,11 +327,26 @@ export function dashboardConditions(filters, datasetId, cardId) {
  *
  * <p>只在打开看板时套一次：之后用户怎么改都以运行时为准，不回写看板配置。
  * 日期支持动态默认（最近 30 天这类），每次打开按当天重算，不会停在配置那天的日期。
+ *
+ * <p>快捷日期区间是例外：它的语义就是「相对今天」，所以不管有没有配默认值，
+ * 每次打开都要按当天把起止重算一遍——否则上个月存的「最近 30 天」到今天就变成
+ * 一段固定的死区间了。
  */
 export function withFilterDefaults(filter, today = new Date()) {
   if (!filter) return null
   const next = { ...filter }
   const defaults = filter.defaults
+
+  if (next.type === 'quick') {
+    // 默认值优先；没配默认值就沿用配置里存的那个周期
+    const key = defaults?.enabled && defaults.quick ? defaults.quick : next.quick
+    next.quick = key && quickAllowed(next, key) ? key : ''
+    const [from, to] = next.quick ? quickRange(next.quick, today) : ['', '']
+    next.from = from
+    next.to = to
+    return next
+  }
+
   if (!defaults?.enabled) return next
   switch (next.type) {
     case 'select':
@@ -325,6 +412,12 @@ export function filterSummary(filter) {
       }
       if (filter.valueOp === 'IS NULL' || filter.valueOp === 'IS NOT NULL') return `${name} ${op}`
       return `${name} ${op} ${filter.from || filter.to || ''}`.trim()
+    }
+    case 'quick': {
+      const label = quickLabel(filter)
+      if (label === '全部') return `${name}：全部`
+      const [from, to] = filter.from && filter.to ? [filter.from, filter.to] : ['', '']
+      return from ? `${name}：${label}（${from} ~ ${to}）` : `${name}：${label}`
     }
     case 'combo': {
       const count = (filter.conditions || []).filter(item => item.column && item.value).length

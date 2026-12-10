@@ -72,7 +72,14 @@ public class AgentWriteService {
         for (int attempt = 0; attempt < 3; attempt += 1) {
             var detail = dashboards.draft(dashboardId);
             List<BiCard> all = new ArrayList<>(detail.cards());
-            for (BiCard card : incoming) all.add(placeCard(all, card));
+            List<BiCard> added = new ArrayList<>();
+            for (BiCard card : incoming) {
+                BiCard placed = placeCard(all, card);
+                all.add(placed);
+                added.add(placed);
+            }
+            // 新加的这批卡片排完会把行尾留出零头，统一摊平让整行铺满
+            replacePlaced(all, added);
             try {
                 var saved = dashboards.saveCards(dashboardId, detail.dashboard().version(), all);
                 saveDashboardFilters(dashboardId, args.get("dashboardFilters"));
@@ -128,6 +135,8 @@ public class AgentWriteService {
         }
         List<BiCard> placed = new ArrayList<>();
         for (BiCard card : incoming) placed.add(placeCard(placed, card));
+        // 整批排完后把每行行尾的零头摊给该行卡片，避免右侧留白
+        placed = BiCardLayout.fillRows(placed);
         var detail = dashboards.draft(id);
         var saved = dashboards.saveCards(id, detail.dashboard().version(), placed);
         saveDashboardFilters(id, args.get("dashboardFilters"));
@@ -166,6 +175,20 @@ public class AgentWriteService {
         return new BiCard(null, type, title, datasetId,
                 layout.path("x").asInt(0), layout.path("y").asInt(0),
                 layout.path("w").asInt(0), layout.path("h").asInt(0), config);
+    }
+
+    /**
+     * 把「本次新增的卡片」按 {@link BiCardLayout#fillRows} 补齐后写回 {@code all}。
+     *
+     * <p>只动本次新增的这批：已有卡片的位置是用户自己摆的，不能被 AI 顺手挪动。
+     */
+    private void replacePlaced(List<BiCard> all, List<BiCard> added) {
+        if (added.size() < 2) return;
+        List<BiCard> filled = BiCardLayout.fillRows(added);
+        for (int i = 0; i < added.size(); i++) {
+            int index = all.indexOf(added.get(i));
+            if (index >= 0) all.set(index, filled.get(i));
+        }
     }
 
     /**

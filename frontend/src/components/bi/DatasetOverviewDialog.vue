@@ -35,7 +35,8 @@ const accountTypes = computed(() => new Map(accounts.value.map(item => [Number(i
 /** 库表看数据账户类型，Excel 直接给 Excel 图标（与新建卡片弹窗保持同一套映射）。 */
 function brandOf(item) {
   if (!item) return ''
-  if (item.datasetType === 'EXCEL') return 'EXCEL'
+  // 离线数据集没有数据账户，类型本身就能决定图标
+  if (item.datasetType === 'EXCEL' || item.datasetType === 'EXTRACT') return item.datasetType
   return accountTypes.value.get(Number(item.accountId)) || ''
 }
 const info = computed(() => detail.value || props.datasets.find(item => item.id === props.datasetId) || null)
