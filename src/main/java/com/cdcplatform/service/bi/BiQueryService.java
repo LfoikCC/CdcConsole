@@ -249,9 +249,10 @@ public class BiQueryService {
             return dataSource.getConnection();
         }
         SourceConfig config = sourceConfig(dataset.accountId());
-        return DriverManager.getConnection(
-                SqlIdentifiers.withTimeouts(probe.streamingUrl(config, source.database()), config.dbType()),
-                config.username(), config.password());
+        String url = SqlIdentifiers.withTimeouts(
+                probe.streamingUrl(config, source.database()), config.dbType(),
+                props.getConnectTimeoutSeconds() * 1000, props.getQueryTimeoutSeconds() * 1000);
+        return DriverManager.getConnection(url, config.username(), config.password());
     }
 
     private BiQueryBuilder.Source source(Dataset dataset) {

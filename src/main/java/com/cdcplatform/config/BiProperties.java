@@ -12,6 +12,13 @@ public class BiProperties {
     private int maxRows = 20000;
     /** 单条聚合查询的超时秒数：没有它，一条坏 SQL 能钉住一条源库连接几分钟。 */
     private int queryTimeoutSeconds = 30;
+    /** 直连数据源建立 TCP 连接的超时秒数。主机不可达时按它快速失败，不占住请求线程。 */
+    private int connectTimeoutSeconds = 5;
+    /**
+     * 整个看板取数的总超时秒数。卡片并行执行，但坏数据源仍可能卡到 socket 超时；
+     * 到点就把还没返回的卡片标成失败，保证页面一定能渲染出来。
+     */
+    private int dashboardTimeoutSeconds = 20;
     /** 一个看板最多多少张卡片。 */
     private int maxCardsPerDashboard = 40;
 
@@ -29,6 +36,22 @@ public class BiProperties {
 
     public void setQueryTimeoutSeconds(int queryTimeoutSeconds) {
         this.queryTimeoutSeconds = queryTimeoutSeconds;
+    }
+
+    public int getConnectTimeoutSeconds() {
+        return connectTimeoutSeconds;
+    }
+
+    public void setConnectTimeoutSeconds(int connectTimeoutSeconds) {
+        this.connectTimeoutSeconds = connectTimeoutSeconds;
+    }
+
+    public int getDashboardTimeoutSeconds() {
+        return dashboardTimeoutSeconds;
+    }
+
+    public void setDashboardTimeoutSeconds(int dashboardTimeoutSeconds) {
+        this.dashboardTimeoutSeconds = dashboardTimeoutSeconds;
     }
 
     public int getMaxCardsPerDashboard() {

@@ -59,6 +59,10 @@ cdc:
     # 单卡一次最多取多少行。前端表格已做虚拟滚动，两万行仍然流畅
     max-rows: ${CDC_BI_MAX_ROWS:20000}
     query-timeout-seconds: ${CDC_BI_QUERY_TIMEOUT:30}
+    # 直连数据源建连超时：主机不可达时快速失败，不让坏数据源占住请求线程
+    connect-timeout-seconds: ${CDC_BI_CONNECT_TIMEOUT:5}
+    # 整板取数总超时：到点未返回的卡片标失败，保证页面一定渲染得出来
+    dashboard-timeout-seconds: ${CDC_BI_DASHBOARD_TIMEOUT:20}
     max-cards-per-dashboard: ${CDC_BI_MAX_CARDS:40}
   # 智能体：运行期设置页可覆盖；这里给容器部署一个环境变量兜底
   agent:

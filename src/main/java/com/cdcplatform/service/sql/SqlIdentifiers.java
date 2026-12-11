@@ -139,20 +139,37 @@ public final class SqlIdentifiers {
     }
 
     /**
-     * 给连接串补上超时。
+     * 给连接串补上超时（默认连接 10 秒、socket 120 秒，供数据流等长查询沿用）。
      *
      * <p>没有超时的 JDBC 连接在主机不可达时会一直等操作系统放弃（动辄数分钟），
-     * 而数据流与图表查询都是串行执行的：一个死掉的主机就能把整个模块卡住。
+     * 一个死掉的主机就能把请求线程卡住。看板取数走带参数的重载，用更短的超时。
      */
     public static String withTimeouts(String url, DatabaseType type) {
+        return withTimeouts(url, type, 10000, 120000);
+    }
+
+    /**
+     * 给连接串补上可配置超时。
+     *
+     * @param connectMs 建立 TCP 连接超时（毫秒）
+     * @param socketMs  连接建立后等待数据的超时（毫秒）
+     */
+    public static String withTimeouts(String url, DatabaseType type, int connectMs, int socketMs) {
         if (url == null) {
             return null;
         }
+        int connect = Math.max(1000, connectMs);
+        int socket = Math.max(1000, socketMs);
         if (url.startsWith("jdbc:mysql:")) {
-            return url + "&connectTimeout=10000&socketTimeout=120000";
+            // 幂等：调用方可能已经补过超时，重复追加会让 JDBC 驱动解析失败
+            if (url.contains("connectTimeout=") || url.contains("socketTimeout=")) return url;
+            return url + "&connectTimeout=" + connect + "&socketTimeout=" + socket;
         }
         if (url.startsWith("jdbc:sqlserver:")) {
-            return url + ";loginTimeout=10;socketTimeout=120000";
+            if (url.contains("loginTimeout=") || url.contains("socketTimeout=")) return url;
+            // SQLServer 的 loginTimeout 单位是秒，其余驱动是毫秒
+            int login = Math.max(1, (connect + 999) / 1000);
+            return url + ";loginTimeout=" + login + ";socketTimeout=" + socket;
         }
         return url;
     }

@@ -20,6 +20,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 看板的业务规则：可见性、布局校验、乐观锁、发布、批量取数。
@@ -71,6 +76,12 @@ public class BiDashboardService {
     private static final int RECENT_LIMIT = 6;
     /** 数据表卡片没配每页行数时的默认值，与前端下拉的默认项一致。 */
     private static final int DEFAULT_PAGE_SIZE = 50;
+
+    /**
+     * 卡片取数专用线程池（虚拟线程）。每张卡一条，坏数据源的慢连接只占它自己那条，
+     * 不会串行叠加、也不会占用 Tomcat 的请求线程。
+     */
+    private static final ExecutorService CARD_POOL = Executors.newVirtualThreadPerTaskExecutor();
 
     private final BiDashboardRepository dashboards;
     private final DatasetRepository datasets;
@@ -382,24 +393,65 @@ public class BiDashboardService {
                 // 前端回传的运行时筛选器同样可能带着旧卡片 id，一并修
                 ? repairFilterCardIds(runtimeFilters, detail.cards())
                 : (detail.dashboard().filters() == null ? List.of() : detail.dashboard().filters());
-        List<CardData> results = new ArrayList<>();
-        for (BiCard card : detail.cards()) {
+
+        // 卡片并行取数：以前串行执行，一张卡连不上死数据源要等满超时，N 张卡就叠加 N 倍，
+        // 请求线程被长期占住，线程池耗尽后所有页面都卡。现在每张卡独立虚拟线程 + 整板总超时。
+        List<BiCard> cards = detail.cards();
+        List<CardData> results = new ArrayList<>(cards.size());
+        List<CompletableFuture<CardData>> futures = new ArrayList<>(cards.size());
+        for (BiCard card : cards) {
             if ("text".equals(card.type()) || card.datasetId() == null) {
-                results.add(CardData.blank(card.id()));
+                futures.add(CompletableFuture.completedFuture(CardData.blank(card.id())));
+            } else {
+                futures.add(CompletableFuture.supplyAsync(
+                        () -> queryCard(card, dashboardFilters), CARD_POOL));
+            }
+        }
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(props.getDashboardTimeoutSeconds());
+        for (int i = 0; i < futures.size(); i++) {
+            CompletableFuture<CardData> future = futures.get(i);
+            long remaining = deadline - System.nanoTime();
+            //  deadline 已过也要先看这张卡是不是早就查完了：慢卡耗掉的时间不该连累已完成的快卡
+            CardData done = future.getNow(null);
+            if (done != null) {
+                results.add(done);
                 continue;
             }
             try {
-                Map<String, Object> config = withDashboardFilters(card, dashboardFilters);
-                CardConfig parsed = CardConfig.parse(config);
-                results.add(CardData.of(card.id(), paged(card)
-                        // 分页的数据表只取第一页：整表几百万行时，首屏没必要全拉回来再切片
-                        ? queryService.queryPage(card.datasetId(), parsed, 0, pageSize(card))
-                        : queryService.query(card.datasetId(), parsed)));
-            } catch (RuntimeException e) {
-                results.add(CardData.failed(card.id(), message(e)));
+                results.add(remaining > 0
+                        ? future.get(remaining, TimeUnit.NANOSECONDS)
+                        : timedOut(cards.get(i), future));
+            } catch (TimeoutException e) {
+                results.add(timedOut(cards.get(i), future));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                results.add(CardData.failed(cards.get(i).id(), "取数被中断"));
+            } catch (Exception e) {
+                results.add(CardData.failed(cards.get(i).id(), message(e)));
             }
         }
         return new DashboardData(System.currentTimeMillis() - started, results);
+    }
+
+    /** 单卡取数，供并行任务调用；异常在这里就地转成一卡的失败，不影响其它卡。 */
+    private CardData queryCard(BiCard card, List<Map<String, Object>> dashboardFilters) {
+        try {
+            Map<String, Object> config = withDashboardFilters(card, dashboardFilters);
+            CardConfig parsed = CardConfig.parse(config);
+            return CardData.of(card.id(), paged(card)
+                    // 分页的数据表只取第一页：整表几百万行时，首屏没必要全拉回来再切片
+                    ? queryService.queryPage(card.datasetId(), parsed, 0, pageSize(card))
+                    : queryService.query(card.datasetId(), parsed));
+        } catch (RuntimeException e) {
+            return CardData.failed(card.id(), message(e));
+        }
+    }
+
+    private static CardData timedOut(BiCard card, CompletableFuture<?> future) {
+        future.cancel(true);
+        return CardData.failed(card.id(), "数据源响应超时，已跳过「" + title(card) + "」");
     }
 
     /**
@@ -531,7 +583,7 @@ public class BiDashboardService {
         return card.title() == null || card.title().isBlank() ? card.type() : card.title();
     }
 
-    private static String message(RuntimeException e) {
+    private static String message(Exception e) {
         String text = e.getMessage();
         return text == null || text.isBlank() ? "查询失败" : text;
     }
