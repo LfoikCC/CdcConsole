@@ -123,6 +123,26 @@ class CodeBuddyCliClientTest {
         assertThat(CodeBuddyCliClient.friendlyError("", 7)).contains("退出码 7");
     }
 
+    /** 超长对话的两类报错要翻成用户能操作的建议，而不是甩一串英文/命令行原文。 */
+    @Test
+    void translatesTooLongErrors() {
+        assertThat(CodeBuddyCliClient.friendlyError("命令行太长。", 1))
+                .contains("新开一个会话");
+        assertThat(CodeBuddyCliClient.friendlyError("Error: prompt is too long: context length exceeded", 1))
+                .contains("上下文太长");
+    }
+
+    /** Windows 上 CLI 的 stderr 常是 GBK；按 UTF-8 硬读会把中文错误变成一串问号。 */
+    @Test
+    void decodesGbkStderrInsteadOfMojibake() throws Exception {
+        byte[] gbk = "上下文太长了".getBytes("GBK");
+        assertThat(CodeBuddyCliClient.decodeStderr(gbk)).isEqualTo("上下文太长了");
+        // 合法 UTF-8 仍按 UTF-8 解，不能误判成 GBK
+        assertThat(CodeBuddyCliClient.decodeStderr("请求超时".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .isEqualTo("请求超时");
+        assertThat(CodeBuddyCliClient.decodeStderr(new byte[0])).isEmpty();
+    }
+
     /**
      * 宿主（桌面端 / IDE 集成）会注入自己的会话令牌，子进程继承后会覆盖用户终端里的登录态，
      * 表现为 401。所以只把系统变量传给 CLI。
@@ -141,5 +161,24 @@ class CodeBuddyCliClientTest {
         assertThat(builder.environment()).doesNotContainKey("http_proxy");
         assertThat(builder.environment()).containsKey("PATH");
         assertThat(builder.environment().get("NO_COLOR")).isEqualTo("1");
+    }
+
+    /**
+     * 回归：多轮历史拼出来的 prompt 一定含换行。作为命令行参数传时 Windows 会截断到第一行，
+     * CLI 拿不到真正的问题就正常退出但不输出（现场表现为「模型没有返回内容」）。
+     * 所以含换行的内容必须走 stdin，不能用命令行参数。
+     */
+    @Test
+    void multilinePromptMustNotGoThroughCommandLine() {
+        List<Map<String, Object>> messages = List.of(
+                msg("user", "第一轮问题"),
+                msg("assistant", "第一轮回答"),
+                msg("user", "第二轮问题"));
+
+        String prompt = CodeBuddyCliClient.joinConversation(messages);
+
+        // 拼接结果必然是多行；这正是不能当命令行参数传的依据
+        assertThat(prompt).contains("\n");
+        assertThat(prompt).contains("当前问题");
     }
 }

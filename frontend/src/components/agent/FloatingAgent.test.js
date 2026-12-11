@@ -3,9 +3,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 import FloatingAgent from './FloatingAgent.vue'
 import { components } from '../ui'
 import { api } from '../../api'
+import { streamMessage } from '../../agent/stream'
 import { setDashboardContext, clearDashboardContext } from '../../agent/pageContext'
 
 vi.mock('../../api', () => ({ api: vi.fn(), upload: vi.fn() }))
+vi.mock('../../agent/stream', () => ({ streamMessage: vi.fn() }))
 vi.mock('../ui/feedback', () => ({
   CdcMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() },
   CdcMessageBox: { confirm: vi.fn().mockResolvedValue() }
@@ -24,6 +26,9 @@ beforeEach(() => {
   clearDashboardContext()
   api.mockReset()
   localStorage.clear()
+  // 默认让流立即结束；需要控制时序的用例再自己覆盖
+  streamMessage.mockReset()
+  streamMessage.mockImplementation(async (id, handlers) => { handlers?.onDone?.() })
   api.mockImplementation(async (path, options) => {
     if (path === '/agent/status') return { configured: true, model: 'test-model' }
     if (path === '/agent/conversations' && options?.method === 'POST') return { id: 88 }
@@ -197,5 +202,61 @@ describe('全局智能体浮窗', () => {
     await flushPromises()
     expect(localStorage.getItem('cdc-float-conv-d-7503')).toBe('888')
     expect(wrapper.text()).not.toContain('旧问题')
+  })
+
+  /**
+   * 回归：发送后关闭浮窗、回答在后台跑完，再打开浮窗不能永远停在「等待响应」。
+   * 之前关闭会中断流，而中断后 finally 因 alive=false 提前返回，busy 一直没被收掉。
+   */
+  it('关闭浮窗后回答跑完，重开不会卡在等待响应', async () => {
+    let finishStream
+    streamMessage.mockImplementation((id, handlers) => new Promise(resolve => {
+      finishStream = () => { handlers.onDone(); resolve() }
+    }))
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('介绍一下采购流程')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+
+    // 发送中：显示进度提示
+    expect(wrapper.find('.agent-float-pending').exists()).toBe(true)
+
+    // 用户关闭浮窗，回答继续在后台跑
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+
+    // 后台跑完
+    finishStream()
+    await flushPromises()
+
+    // 重新打开：不该再显示「等待响应」
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(wrapper.find('.agent-float-pending').exists()).toBe(false)
+  })
+
+  /** 关闭后马上重开、回答还在生成：要接着显示进度，不能变成空白也不能停在某一秒。 */
+  it('流还在生成时重开浮窗，进度提示继续显示', async () => {
+    let finishStream
+    streamMessage.mockImplementation((id, handlers) => new Promise(resolve => {
+      finishStream = () => { handlers.onDone(); resolve() }
+    }))
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('讲一下这张看板')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+
+    // 流还没结束：进度提示仍在，说明 busy 没被误清
+    expect(wrapper.find('.agent-float-pending').exists()).toBe(true)
+    finishStream()
+    await flushPromises()
+    expect(wrapper.find('.agent-float-pending').exists()).toBe(false)
   })
 })

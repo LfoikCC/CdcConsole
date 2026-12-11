@@ -216,6 +216,48 @@ public class AgentChatService {
         messages.add(index, Map.of("role", "system", "content", content));
     }
 
+    /**
+     * 把前端技术栈直接写进最后一条用户消息。
+     *
+     * <p>只加 system 时，窗口小的免费模型经常忽略技术栈、反问「用 Vue 还是 React」。
+     * 紧贴问题的提示更容易被采纳，所以再内联一份；内容很短，不会挤占上下文。
+     */
+    private static void inlineFrontendHint(List<Map<String, Object>> messages, String userContent) {
+        if (messages.isEmpty()) return;
+        int last = messages.size() - 1;
+        Map<String, Object> tail = messages.get(last);
+        if (!"user".equals(tail.get("role"))) return;
+        Object content = tail.get("content");
+        // 只有纯文本才内联；多模态数组保持原样，避免破坏附件结构
+        if (!(content instanceof String text)) return;
+        if (text.contains("【技术栈】")) return;   // 幂等：重试时不重复追加
+        String hint = "\n\n【技术栈】本项目固定为 Vue 3 <script setup> + Element Plus + Pinia + vue-router + "
+                + "ECharts + lucide-vue-next，样式用 src/styles.css 的 CSS 变量。"
+                + "请直接按此技术栈产出可运行的 .vue 单文件组件，不要反问用 Vue 还是 React。";
+        Map<String, Object> replaced = new LinkedHashMap<>(tail);
+        replaced.put("content", text + hint);
+        messages.set(last, replaced);
+    }
+
+    /**
+     * 判断这条输入是不是在要前端页面/组件。
+     *
+     * <p>命中后追加 {@link AgentPromptBuilder#FRONTEND_BLOCK}，避免模型在开放式请求下反问技术栈。
+     * 只看用户这句话，不猜历史，避免长会话里一直挂着这条约束。
+     */
+    static boolean looksLikeFrontendRequest(String content) {
+        if (content == null || content.isBlank()) return false;
+        String text = content.toLowerCase();
+        String[] keywords = {
+                "前端", "页面", "界面", "组件", "布局", "原型", "ui", "vue", "react",
+                "样式", "交互", "设计一版", "做个页面", "写个页面", "改这个页面"
+        };
+        for (String keyword : keywords) {
+            if (text.contains(keyword)) return true;
+        }
+        return false;
+    }
+
     /** 网关偶发空流：既没正文、没思考，也没有工具调用。 */
     private static boolean isEmptyStream(OpenAiCompatibleClient.StreamResult result) {
         return result != null
@@ -253,6 +295,12 @@ public class AgentChatService {
                 }
                 if (ctx != null && ctx.canWriteDev()) {
                     addSystemPrompt(messages, AgentPromptBuilder.DEV_BLOCK);
+                }
+                // 用户在要前端页面/组件时补一条硬约束：否则模型会反问「用 Vue 还是 React」
+                if (looksLikeFrontendRequest(userContent)) {
+                    addSystemPrompt(messages, AgentPromptBuilder.FRONTEND_BLOCK);
+                    // 小模型对长 system 的遵从度低，把技术栈直接内联进本次提问，紧贴问题更容易被采信
+                    inlineFrontendHint(messages, userContent);
                 }
                 var specs = tools.specs(ctx);
                 // CLI 通道：ctx 通过一次性 token 传给 MCP 端点；工具闭环在 CLI 进程内完成。

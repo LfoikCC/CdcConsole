@@ -66,6 +66,11 @@ function stopPending() {
   clearInterval(pendingTimer)
   pendingTimer = null
 }
+/** 浮窗重新打开时把计时接上：不重置秒数，从上次停下的地方继续走。 */
+function resumePending() {
+  if (pendingTimer) return
+  pendingTimer = setInterval(() => { pendingSeconds.value += 1 }, 1000)
+}
 
 const hasContext = computed(() => !!pageContext.dashboardId)
 const suggestions = computed(() => {
@@ -393,12 +398,14 @@ async function runStream(id, target) {
         toolStatus.value = payload
       },
       async onDone() {
-        if (!alive) return
+        // 先把「进行中」状态收掉，再判断浮窗是否打开。
+        // 浮窗关着时流照样会跑完，这里若不收 busy，重开就会一直停在「等待响应」。
         if (flushTimer) { clearTimeout(flushTimer); flushDelta() }
         streamingMessage = null
         toolStatus.value = null
         busy.value = false
         stopPending()
+        if (!alive) return
         await loadMessages()
         // 提案落库与 SSE done 之间可能有极短窗口：补拉一次，保证正文和提案卡片同时到位
         await new Promise(resolve => setTimeout(resolve, 200))
@@ -406,11 +413,11 @@ async function runStream(id, target) {
         scrollToBottom()
       },
       onError(message) {
-        if (!alive) return
         error.value = message
-        CdcMessage.error(message)
         busy.value = false
         stopPending()
+        if (!alive) return
+        CdcMessage.error(message)
       }
     })
   } catch (e) {
@@ -419,7 +426,7 @@ async function runStream(id, target) {
       CdcMessage.error(e.message)
     }
   } finally {
-    if (!alive) return
+    // 无论浮窗开着还是关着，流结束都要把状态收干净，否则重开会卡在「等待响应」
     if (flushTimer) clearTimeout(flushTimer)
     streamingMessage = null
     busy.value = false
@@ -476,10 +483,21 @@ async function send(content, search = false, attachments = []) {
 
 function stop() {
   if (controller) controller.abort()
+  controller = null
+  // 中断后必须把「进行中」的状态收干净。
+  // 否则关闭浮窗再打开时 busy 还是 true、计时停在某一秒，界面就永远停在「等待响应」。
+  busy.value = false
+  streamingMessage = null
+  toolStatus.value = null
+  hasFirstToken.value = false
+  pendingPhase.value = 'search'
+  pendingSeconds.value = 0
+  stopPending()
 }
 
 function close() {
-  stop()
+  // 只是收起浮窗，不中断正在生成的回答：用户点 X 通常是想先看别处，
+  // 回来还要接着看结果。真正的「停止」是输入框旁的停止按钮。
   emit('close')
 }
 
@@ -545,9 +563,18 @@ watch(() => pageContext.dashboardId, async () => {
 
 watch(() => props.open, async open => {
   alive = open
-  if (!open) { stop(); stopPending(); return }
+  // 关闭时只停计时器（省得后台空转），不中断流、不清 busy：
+  // 流继续跑，跑完会把 busy 收掉；重开时再按真实状态恢复。
+  if (!open) { stopPending(); return }
   syncConversation()
-  await Promise.all([loadStatus(), loadMessages()])
+  await loadStatus()
+  if (busy.value) {
+    // 流还在后台生成：保留内存里正在追加的那条消息，别用 loadMessages 覆盖掉，
+    // 否则重开后增量写进旧对象、界面看不到，要等整段结束才一次性出现。
+    resumePending()
+  } else {
+    await loadMessages()
+  }
   await nextTick()
   placeByAnchor()
   nextTick(scrollToBottom)

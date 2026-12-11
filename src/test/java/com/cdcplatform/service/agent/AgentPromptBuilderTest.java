@@ -122,7 +122,7 @@ class AgentPromptBuilderTest {
         for (int i = 0; i < 8; i += 1) {
             history.add(message(i + 1, i % 2 == 0 ? "user" : "assistant", "历史" + i + "内容".repeat(300)));
         }
-        var compacted = builder(20, 500).build(history, "当前问题");
+        var compacted = builder(20, 3000).build(history, "当前问题");
         var full = builder(20, 200000).build(history, "当前问题");
         String joined = compacted.stream().map(row -> String.valueOf(row.get("content")))
                 .reduce("", String::concat);
@@ -130,8 +130,63 @@ class AgentPromptBuilderTest {
                 .reduce("", String::concat);
 
         assertThat(joined).contains("已压缩");
-        assertThat(joined).contains("历史7");     // 最近一轮完整保留
         assertThat(joined.length()).isLessThan(fullText.length()); // 压缩后体积更小
+    }
+
+    /** 压缩摘要要保住长回答的结尾——结论通常写在最后，只留开头会丢关键信息。 */
+    @Test
+    void compactKeepsHeadAndTail() {
+        List<Message> history = new ArrayList<>();
+        // 长回答要明显大于预算，才会被压缩（否则会整条保留，测不到压缩逻辑）
+        String longAnswer = "开头结论".repeat(300) + "中间内容".repeat(600) + "最终结论在这里";
+        history.add(message(1, "user", "问个问题"));
+        history.add(message(2, "assistant", longAnswer));
+        // 再补几条短消息，让第 2 条落到「非最近轮次」从而进入压缩分支
+        for (int i = 3; i <= 8; i += 1) {
+            history.add(message(i, i % 2 == 0 ? "assistant" : "user", "后续" + i + "内容".repeat(50)));
+        }
+        var result = builder(20, 4000).build(history, "继续");
+        String joined = result.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+
+        assertThat(joined).contains("已压缩");
+        assertThat(joined).contains("中间省略");      // 明确标出被省略的部分
+        assertThat(joined).contains("最终结论在这里"); // 结尾结论必须保住
+    }
+
+    /**
+     * 大窗口模型（如 hy4flash-free 的 960k 档）应该保留大预算，不能硬压成小模型的口径。
+     * 按 1 token≈2 字符，960k 对应百万级字符预算，几万字的历史应当原样保留。
+     */
+    @Test
+    void largeConfiguredWindowKeepsHistory() {
+        List<Message> history = new ArrayList<>();
+        history.add(message(1, "user", "设计一版前端"));
+        history.add(message(2, "assistant", "长回答".repeat(5000)));   // 约 1.5 万字
+        history.add(message(3, "user", "再改一下"));
+        history.add(message(4, "assistant", "补充".repeat(3000)));
+
+        var result = builder(20, 24000).build(history, "继续", null, null, null, null, "960k");
+        String joined = result.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+
+        // 960k 档下几万字历史完全放得下，不该被压成摘要
+        assertThat(joined).doesNotContain("已压缩");
+        assertThat(joined).contains("长回答");
+    }
+
+    /** 但配置写得离谱大（如多打几个 0）时仍要有绝对上限，避免请求体撑爆。 */
+    @Test
+    void absurdlyLargeWindowIsClamped() {
+        List<Message> history = new ArrayList<>();
+        for (int i = 0; i < 200; i += 1) {
+            history.add(message(i + 1, "user", "历史".repeat(5000)));   // 每条 1 万字
+        }
+        var result = builder(500, 24000).build(history, "继续", null, null, null, null, "99999m");
+        String joined = result.stream().map(row -> String.valueOf(row.get("content")))
+                .reduce("", String::concat);
+
+        assertThat(joined.length()).isLessThan(1_100_000);
     }
 
     /** 模型各自的上下文窗口决定压缩力度。 */

@@ -11,6 +11,10 @@ logs/
 # 本地验证截图
 frontend/shots/
 
+# 前端构建产物（vite 输出到 target/，这里挡掉临时验证目录）
+frontend/dist-verify/
+frontend/dist/
+
 # 浏览器实测的临时 profile / 脚本（别被 git add -A 收进去）
 .tmp-*/
 .tmp-*.mjs

@@ -10,8 +10,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,10 +97,17 @@ public class CodeBuddyCliClient implements AgentModelClient {
         Path systemPromptFile = null;
         String mcpToken = null;
         Path mcpConfigFile = null;
+        // Windows 上命令行参数有两个坑：
+        //   1) 单条命令行上限约 32KB，长历史会报「命令行太长」；
+        //   2) 参数里的换行会被截断——多轮历史拼出来的 prompt 只到第一行就断了，
+        //      CLI 拿不到真正的问题，正常退出但不输出（表现为「模型没有返回内容」）。
+        // 所以只要内容超过阈值或含换行，就改走 stdin，绕开命令行解析。
+        boolean promptViaStdin = userPrompt.length() > INLINE_PROMPT_LIMIT
+                || userPrompt.indexOf('\n') >= 0;
         List<String> command = new ArrayList<>();
         command.addAll(baseCommand(commandText));
         command.add("-p");
-        command.add(userPrompt);
+        if (!promptViaStdin) command.add(userPrompt);
         command.add("--output-format");
         command.add("stream-json");
         command.add("--include-partial-messages");
@@ -105,10 +118,11 @@ public class CodeBuddyCliClient implements AgentModelClient {
             command.add("--model");
             command.add(modelText);
         }
-        // CLI 自己也会压缩上下文：auto 跟随当前模型窗口，也可在模型设置里指定 token 数
-        String contextWindow = config.contextWindow();
+        // 上下文压缩交给 CLI 自己判断：传 auto 让它跟随真实模型窗口。
+        // 不能用模型设置里填的数字——那是按 API 模型写的，CLI 背后可能是窗口小得多的网关模型，
+        // 填大了 CLI 会误以为窗口够用而不压缩，直接把超长 prompt 发给上游，报「上下文太长」。
         command.add("--autocompact");
-        command.add(notBlank(contextWindow) ? contextWindow.trim() : "auto");
+        command.add("auto");
         // 只要这个请求可能用到工具就挂 MCP：
         // 有看板（取数）、开了联网搜索（web_search）、管理员（新建看板 / ETL 提案）都需要。
         // 不能只看 hasDashboard——通用会话里让 AI 新建看板时同样要能调 propose_create_dashboard。
@@ -149,7 +163,8 @@ public class CodeBuddyCliClient implements AgentModelClient {
             command.add("");
         }
         if (!systemPrompt.isBlank()) {
-            if (systemPrompt.length() <= INLINE_PROMPT_LIMIT) {
+            // 同样绕开命令行：系统提示本身就是多行文本，作为参数传会被截断到第一行
+            if (systemPrompt.length() <= INLINE_PROMPT_LIMIT && systemPrompt.indexOf('\n') < 0) {
                 command.add("--system-prompt");
                 command.add(systemPrompt);
             } else {
@@ -164,7 +179,8 @@ public class CodeBuddyCliClient implements AgentModelClient {
         Process process = null;
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
-        StringBuilder stderr = new StringBuilder();
+        // stderr 先按字节收：Windows 上 CLI 常输出 GBK，直接按 UTF-8 解码会把中文错误变成乱码
+        ByteArrayOutputStream stderrBytes = new ByteArrayOutputStream();
         Integer promptTokens = null;
         Integer completionTokens = null;
         Integer totalTokens = null;
@@ -181,13 +197,26 @@ public class CodeBuddyCliClient implements AgentModelClient {
             prepareEnvironment(builder);
             process = builder.start();
 
+            if (promptViaStdin) {
+                // 长 prompt 从 stdin 灌进去，写完立刻关流，CLI 才知道输入结束
+                try (OutputStream stdin = process.getOutputStream()) {
+                    stdin.write(userPrompt.getBytes(StandardCharsets.UTF_8));
+                    stdin.flush();
+                } catch (Exception e) {
+                    process.destroyForcibly();
+                    throw new IllegalStateException("向 CodeBuddy CLI 传递对话内容失败：" + e.getMessage(), e);
+                }
+            }
+
             Process running = process;
             Thread errReader = new Thread(() -> {
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(running.getErrorStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        if (stderr.length() < 4000) stderr.append(line).append('\n');
+                try (InputStream errorStream = running.getErrorStream()) {
+                    byte[] buffer = new byte[4096];
+                    int read;
+                    while ((read = errorStream.read(buffer)) != -1) {
+                        // 只留前 4000 字节做诊断，避免异常输出把内存吃满
+                        int room = 4000 - stderrBytes.size();
+                        if (room > 0) stderrBytes.write(buffer, 0, Math.min(read, room));
                     }
                 } catch (Exception ignored) { /* 进程结束时读不到属正常 */ }
             });
@@ -228,7 +257,8 @@ public class CodeBuddyCliClient implements AgentModelClient {
                             if (failed) {
                                 // result 文本常为空，优先拿已收集的内容或 stderr 作为诊断依据
                                 String detail = !resultText.isBlank() ? resultText
-                                        : (content.length() > 0 ? content.toString() : stderr.toString());
+                                        : (content.length() > 0 ? content.toString()
+                                                : decodeStderr(stderrBytes.toByteArray()));
                                 throw new IllegalStateException(friendlyError(detail, 0));
                             }
                             JsonNode usage = node.path("usage");
@@ -289,12 +319,18 @@ public class CodeBuddyCliClient implements AgentModelClient {
             promptTokens = promptTokensHolder.get();
             completionTokens = completionTokensHolder.get();
             totalTokens = totalTokensHolder.get();
-            String errors = stderr.toString().trim();
+            String errors = decodeStderr(stderrBytes.toByteArray());
             if (process.exitValue() != 0 && content.isEmpty()) {
                 throw new IllegalStateException(friendlyError(errors, process.exitValue()));
             }
             if (content.isEmpty() && errors.contains("Authentication required")) {
                 throw new IllegalStateException("CodeBuddy CLI 未登录，请先在终端执行 codebuddy 完成登录");
+            }
+            if (content.isEmpty()) {
+                // 空返回时把退出码、输入方式和 stderr 打出来，下次复现能直接定位是哪一环
+                log.warn("CodeBuddy CLI 未返回正文：exit={} viaStdin={} promptLen={} stderr={}",
+                        process.exitValue(), promptViaStdin, userPrompt.length(),
+                        errors.isEmpty() ? "(空)" : errors.substring(0, Math.min(errors.length(), 400)));
             }
             return new OpenAiCompatibleClient.StreamResult(content.toString(), reasoning.toString(),
                     promptTokens, completionTokens, totalTokens, List.of());
@@ -342,11 +378,47 @@ public class CodeBuddyCliClient implements AgentModelClient {
         return (content != null && content.length() > 0) || (reasoning != null && reasoning.length() > 0);
     }
 
+    /**
+     * 解码 CLI 的 stderr。
+     *
+     * <p>Windows 上子进程的控制台输出常是系统代码页（简体中文为 GBK/cp936），
+     * 直接按 UTF-8 解码会把「请求太频繁」这类中文错误变成一串替换字符。
+     * 先严格按 UTF-8 解，只要有一个非法字节就整段改用 GBK 重解。
+     */
+    static String decodeStderr(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return "";
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+            return text.trim();
+        } catch (CharacterCodingException e) {
+            // 不是合法 UTF-8：按 Windows 中文代码页重解，仍解不出就退回宽松 UTF-8
+            try {
+                return new String(bytes, Charset.forName("GBK")).trim();
+            } catch (Exception ignored) {
+                return new String(bytes, StandardCharsets.UTF_8).trim();
+            }
+        }
+    }
+
     /** 把未登录、找不到命令这类常见失败翻成人能看懂的话。 */
     static String friendlyError(String stderr, int exitCode) {
         String text = stderr == null ? "" : stderr.trim();
         if (isAuthError(text)) return "CodeBuddy CLI 未登录，请先在终端执行 codebuddy 完成登录";
         if (text.contains("EADDRINUSE")) return "CodeBuddy CLI 端口被占用，请稍后重试";
+        // 这两类本质是「这次对话太长」，给用户一个能立刻执行的动作，而不是丢一串英文
+        String lower = text.toLowerCase();
+        if (text.contains("命令行太长") || lower.contains("command line is too long")) {
+            return "这次对话的内容太长，超出了系统能传给模型的长度。可以新开一个会话继续，"
+                    + "或把问题拆小一点再问。";
+        }
+        if (text.contains("上下文太长") || lower.contains("context length") || lower.contains("too many tokens")) {
+            return "这次对话的上下文太长了，模型装不下。可以新开一个会话继续，"
+                    + "或在模型设置里换一个上下文更大的模型。";
+        }
         if (text.isEmpty()) return "CodeBuddy CLI 退出码 " + exitCode;
         return text.length() > 300 ? text.substring(0, 300) : text;
     }
