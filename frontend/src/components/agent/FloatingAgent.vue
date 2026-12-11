@@ -4,10 +4,12 @@
  * 会话存在 localStorage，标题带 [FLOAT] 前缀，不出现在左侧会话树。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bot, Globe, History, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Share2, Sparkles, SquarePen, Trash2, X } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import { Bot, ExternalLink, Globe, History, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Share2, Sparkles, SquarePen, Trash2, X } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../ui/feedback'
 import MessageItem from './MessageItem.vue'
+import SearchResultDrawer from './SearchResultDrawer.vue'
 import { listProposals, confirmProposal, rejectProposal } from '../../agent/proposals'
 import Composer from './Composer.vue'
 import { streamMessage } from '../../agent/stream'
@@ -22,6 +24,7 @@ const props = defineProps({
   anchor: { type: Object, default: null }
 })
 const emit = defineEmits(['close'])
+const router = useRouter()
 
 const messages = ref([])
 const proposals = ref([])
@@ -32,6 +35,11 @@ const error = ref('')
 const toolStatus = ref(null)
 const configured = ref(false)
 const modelName = ref('')
+// 搜索服务是否真的配好了：写死 true 会出现「能点搜索但什么都没发生」
+const searchConfigured = ref(false)
+// 搜索结果抽屉
+const searchPayload = ref(null)
+const searchDrawerOpen = ref(false)
 const listEl = ref(null)
 const panelDrag = useNativeDrag('cdc-float-panel-pos')
 const panelEl = panelDrag.elRef
@@ -193,6 +201,18 @@ async function shareConversation(item) {
   }
 }
 
+/**
+ * 在详情页打开当前会话（item 为 null 时进会话管理）。
+ *
+ * 用同标签页跳转而不是 window.open：路由切走后浮窗会卸载（只 detach），
+ * 详情页挂载时 resumeIfStreaming 立刻接上同一条流；新标签页会让两个页面同时订阅。
+ */
+function openInPage(item) {
+  menuForId.value = null
+  historyOpen.value = false
+  router.push({ path: '/agent/chat', query: item ? { c: String(item.id) } : {} })
+}
+
 async function removeConversation(item) {
   menuForId.value = null
   try {
@@ -247,13 +267,16 @@ function toggleHistory() {
 async function switchConversation(id) {
   historyOpen.value = false
   if (busy.value || id === conversationId.value) return
-  stop()
+  // 切会话只脱离当前流，旧会话的生成继续跑完并进历史
+  detach()
   conversationId.value = id
   localStorage.setItem(storageKey(), String(id))
   messages.value = []
   error.value = ''
   toolStatus.value = null
   await loadMessages()
+  // 这条会话可能还在生成：接上流，别停在半截
+  await resumeIfStreaming()
   await nextTick()
   scrollToBottom()
 }
@@ -285,7 +308,7 @@ function resetConversation() {
 /** 新建会话：清掉当前页面的旧会话，立刻建一条空的。 */
 async function newConversation() {
   if (busy.value) return
-  stop()
+  detach()
   conversationId.value = null
   messages.value = []
   error.value = ''
@@ -303,6 +326,7 @@ async function loadStatus() {
     const body = await api('/agent/status')
     configured.value = !!body.configured
     modelName.value = body.model || ''
+    searchConfigured.value = !!body.searchConfigured
   } catch (e) { error.value = e.message }
 }
 
@@ -351,6 +375,39 @@ async function rejectProposalById(id) {
   }
 }
 
+/**
+ * 失败消息重试：让后端基于上一条提问重新生成，然后接上新流。
+ *
+ * 之前浮窗的 MessageItem 没绑 @retry，按钮发出去的事件没人接，点了完全没反应。
+ */
+async function retry(messageId) {
+  if (busy.value) {
+    CdcMessage.info('上一条回复还在生成中，请稍候再重试')
+    return
+  }
+  try {
+    const body = await api(`/agent/messages/${messageId}/regenerate`, { method: 'POST', body: '{}' })
+    messages.value.push({
+      id: body.assistantId, role: 'assistant', content: '', status: 'STREAMING',
+      createdAt: new Date().toISOString()
+    })
+    // 必须先置 busy 并启动计时：否则重试后没有任何「等待中」反馈，看起来像又卡住了
+    busy.value = true
+    startPending()
+    await nextTick()
+    scrollToBottom()
+    await runStream(body.assistantId, messages.value[messages.value.length - 1])
+  } catch (e) {
+    CdcMessage.error(e.message)
+  }
+}
+
+/** 打开搜索结果抽屉（消息里的「搜索了 N 个网页」） */
+function openSearch(payload) {
+  searchPayload.value = payload
+  searchDrawerOpen.value = true
+}
+
 async function loadMessages() {
   if (!conversationId.value) return
   try {
@@ -375,6 +432,24 @@ function flushDelta() {
 function scrollToBottom() {
   const el = listEl.value
   if (el) el.scrollTop = el.scrollHeight
+}
+
+/**
+ * 接上还在生成的流。
+ *
+ * 进沉浸式编辑器时浮窗会被卸载（只 detach 不通知后端），回来重挂后消息仍是 STREAMING，
+ * 但没有流在推，界面会永久停在「生成中」，刷新才恢复。这里主动重新订阅。
+ */
+async function resumeIfStreaming() {
+  if (busy.value || !messages.value.length) return
+  const streaming = messages.value.find(item => item.role === 'assistant' && item.status === 'STREAMING')
+  if (!streaming) return
+  // 服务端会完整重放，先清空避免和库里已存的部分重复叠加
+  streaming.content = ''
+  streaming.reasoning = ''
+  busy.value = true
+  startPending()
+  await runStream(streaming.id, streaming)
 }
 
 async function runStream(id, target) {
@@ -481,11 +556,34 @@ async function send(content, search = false, attachments = []) {
   }
 }
 
-function stop() {
+/**
+ * 用户主动点「停止」：先通知后端别再生成，再断开本地流。
+ *
+ * 只 abort 本地 SSE 是不够的——服务端的 cancelled 集合没人写，模型会继续生成并落库，
+ * 用户重开浮窗就看到一条完整答案，等于「停止」没生效。
+ */
+async function stop() {
+  const assistantId = streamingMessage?.id
+  // 乐观置位，别让界面停在「生成中」
+  if (streamingMessage) streamingMessage.status = 'STOPPED'
+  detach()
+  if (assistantId != null) {
+    try {
+      await api(`/agent/messages/${assistantId}/stop`, { method: 'POST', body: '{}' })
+    } catch {
+      // 后端停不下来也不能卡住界面：本地已经断了
+    }
+  }
+}
+
+/**
+ * 只是脱离这条流：关浮窗、切看板、切会话、组件卸载。
+ * 不碰后端，生成继续在后台跑完，回来还能看到结果。
+ */
+function detach() {
   if (controller) controller.abort()
   controller = null
-  // 中断后必须把「进行中」的状态收干净。
-  // 否则关闭浮窗再打开时 busy 还是 true、计时停在某一秒，界面就永远停在「等待响应」。
+  // 状态必须收干净：否则重开时 busy 还是 true、计时停在某一秒，界面永远停在「等待响应」
   busy.value = false
   streamingMessage = null
   toolStatus.value = null
@@ -554,7 +652,8 @@ function syncConversation() {
 }
 
 watch(() => pageContext.dashboardId, async () => {
-  if (busy.value) stop()
+  // 换看板只脱离当前流：上一个看板的回答继续跑完，回来还能看到
+  if (busy.value) detach()
   error.value = ''
   toolStatus.value = null
   syncConversation()
@@ -574,6 +673,8 @@ watch(() => props.open, async open => {
     resumePending()
   } else {
     await loadMessages()
+    // 组件被卸载过（进沉浸式编辑器）时流还挂在后端，重挂后要接回来
+    await resumeIfStreaming()
   }
   await nextTick()
   placeByAnchor()
@@ -593,7 +694,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   alive = false
-  stop()
+  // 卸载只脱离流，不通知后端：进沉浸式编辑器会卸载浮窗，不能因此杀掉生成
+  detach()
   if (flushTimer) clearTimeout(flushTimer)
   document.removeEventListener('click', onDocClick)
 })
@@ -638,8 +740,15 @@ onBeforeUnmount(() => {
           <component :is="isPinned(menuItem.id) ? PinOff : Pin" :size="13"/>
           {{ isPinned(menuItem.id) ? '取消置顶' : '置顶' }}
         </button>
+        <button type="button" @click.stop="openInPage(menuItem)"><ExternalLink :size="13"/>在详情页打开</button>
         <button type="button" @click.stop="shareConversation(menuItem)"><Share2 :size="13"/>分享</button>
         <button type="button" class="danger" @click.stop="removeConversation(menuItem)"><Trash2 :size="13"/>删除</button>
+      </div>
+      <!-- 会话管理（项目文件夹、多层归类）只在详情页有，这里给个出口 -->
+      <div class="agent-float-history-foot">
+        <button type="button" class="agent-float-history-all" @click="openInPage(null)">
+          全部会话 / 会话管理
+        </button>
       </div>
     </div>
     <div class="agent-float-context">
@@ -660,6 +769,7 @@ onBeforeUnmount(() => {
       </div>
       <MessageItem v-for="item in messages" :key="item.id" :message="item"
                    :proposals="proposalsOf(item.id)" :busy-proposal-id="busyProposalId"
+                   @retry="retry" @search="openSearch"
                    @confirm-proposal="confirmProposalById" @reject-proposal="rejectProposalById"/>
       <!-- 进度与错误独立于 messages：搜索/等 POST 返回时还没有消息，也必须看得见 -->
       <div v-if="busy && !hasFirstToken" class="agent-float-pending">
@@ -673,8 +783,10 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="error" class="agent-float-error">{{ error }}</div>
     </div>
-    <Composer :busy="busy" :disabled="!configured" :model="modelName" :search-configured="true"
+    <Composer :busy="busy" :disabled="!configured" :model="modelName" :search-configured="searchConfigured"
               @send="send" @stop="stop"/>
+    <!-- 搜索结果抽屉：Teleport 到 body，不受浮窗 overflow 裁剪；z-index 需高于浮窗 -->
+    <SearchResultDrawer v-model="searchDrawerOpen" :payload="searchPayload"/>
   </div>
   </Transition>
 </template>

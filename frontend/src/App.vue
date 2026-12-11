@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from './stores/app'
-import { Activity, Bell, Bot, Database, Layers, ListChecks, SunMoon, Menu, RefreshCw, X, ShieldCheck, Workflow, PanelLeftClose, PanelLeftOpen, LayoutDashboard, SlidersHorizontal, Mail, Users } from 'lucide-vue-next'
+import { Activity, ArrowLeft, Bell, Bot, Database, Layers, ListChecks, SunMoon, Menu, RefreshCw, X, ShieldCheck, Workflow, PanelLeftClose, PanelLeftOpen, LayoutDashboard, SlidersHorizontal, Mail, Users } from 'lucide-vue-next'
 import AppSwitcher from './components/AppSwitcher.vue'
 import FlowFolderTree from './components/dev/FlowFolderTree.vue'
 import BiFolderTree from './components/bi/BiFolderTree.vue'
@@ -43,7 +43,16 @@ function onFabClick() {
 }
 // FAB 出现/隐藏后把上次的位置贴回去
 watch([agentFabVisible,agentFabOpen],async()=>{await nextTick();fabDrag.apply()},{immediate:true})
-const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':appKey.value==='agent'?'/agent/chat':appKey.value==='settings'?'/settings?tab=general':'/tasks')
+const homePath=computed(()=>appKey.value==='dev'?'/dev/flows':appKey.value==='prep'?'/prep/datasets':appKey.value==='bi'?'/bi/dashboards':appKey.value==='agent'?'/bi/dashboards':appKey.value==='settings'?'/settings?tab=general':'/tasks')
+/**
+ * 从智能体会话详情页回到应用。
+ * 智能体已从应用切换器移除，只留一个返回按钮；分享链接新开标签时没有上一页，
+ * 纯 router.back() 会退出站点，所以回落到数据分析。
+ */
+function leaveAgent(){
+  if (window.history.state?.back) router.back()
+  else router.push('/bi/dashboards')
+}
 const groups=computed(()=>appKey.value==='dev'
   ? [
       {title:'数据开发',items:[{to:'/dev/flows',label:'数据流',icon:Workflow}]}
@@ -58,7 +67,9 @@ const groups=computed(()=>appKey.value==='dev'
     ]
   : appKey.value==='agent'
   ? [
-      {title:'智能体',items:[{to:'/agent/chat',label:'AI 对话',icon:Bot}]}
+      // 智能体不再是应用入口：这里只留分组标题，下面挂会话树。
+      // title 必须保持「智能体」，模板用 group.title==='智能体' 判断是否渲染 AgentConversationTree。
+      {title:'智能体',items:[]}
     ]
   : appKey.value==='settings'
   ? [
@@ -119,7 +130,7 @@ onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.remo
       <nav class="sb-nav" aria-label="主导航"><div v-for="group in groups" :key="group.title"><div class="nav-group">{{group.title}}</div><template v-for="item in group.items" :key="item.to"><RouterLink :to="item.to" class="nav-item" :class="{active:active===item.to}"><component :is="item.icon" :size="15"/><span>{{item.label}}</span><span v-if="item.count!=null" class="nav-badge" :class="{danger:item.danger&&item.count}">{{item.count}}</span></RouterLink><DatasetFolderTree v-if="item.to==='/prep/datasets'"/></template><FlowFolderTree v-if="group.title==='数据开发'"/><BiFolderTree v-if="group.title==='数据分析'"/><AgentConversationTree v-if="group.title==='智能体'"/></div></nav>
       <div class="sb-foot"><span class="svc" :class="{disconnected:!store.connected}"><i class="svc-dot"/>{{store.connected?'服务已连接':'服务未连接'}}</span><button class="icon-btn" title="刷新" aria-label="刷新" @click="refresh"><RefreshCw :size="13"/></button></div>
     </aside>
-    <div class="main"><header class="app-toolbar"><button v-if="!immersive" class="icon-btn mobile-only" aria-label="打开导航" @click="drawer=true"><Menu :size="16"/></button><button v-if="collapsed" class="icon-btn desktop-only" title="显示菜单" aria-label="显示菜单" @click="toggleSidebar"><PanelLeftOpen :size="15"/></button><span class="tb-title">{{appKey==='agent'?'AI 会话':title}}</span><span v-if="appKey==='agent'&&agentModel" class="tb-agent-model"><i class="tb-agent-dot" :class="{off:!agentConfigured}"/>{{agentModel}}</span><RouterLink v-if="appKey==='agent'&&!agentConfigured" to="/settings" class="tb-agent-link">配置模型</RouterLink><div class="tb-actions"><button class="icon-btn" title="切换主题" aria-label="切换主题" @click="toggleTheme"><SunMoon :size="15"/></button><AppSwitcher @profile="profile=true" @password="openPassword" @signout="signOut"/></div></header>
+    <div class="main"><header class="app-toolbar"><button v-if="!immersive" class="icon-btn mobile-only" aria-label="打开导航" @click="drawer=true"><Menu :size="16"/></button><button v-if="collapsed" class="icon-btn desktop-only" title="显示菜单" aria-label="显示菜单" @click="toggleSidebar"><PanelLeftOpen :size="15"/></button><span v-if="appKey==='agent'" class="tb-title"><button type="button" class="icon-btn tb-back" title="返回应用" aria-label="返回应用" @click="leaveAgent"><ArrowLeft :size="15"/></button>AI 会话</span><span v-else class="tb-title">{{title}}</span><span v-if="appKey==='agent'&&agentModel" class="tb-agent-model"><i class="tb-agent-dot" :class="{off:!agentConfigured}"/>{{agentModel}}</span><RouterLink v-if="appKey==='agent'&&!agentConfigured" to="/settings" class="tb-agent-link">配置模型</RouterLink><div class="tb-actions"><button class="icon-btn" title="切换主题" aria-label="切换主题" @click="toggleTheme"><SunMoon :size="15"/></button><AppSwitcher @profile="profile=true" @password="openPassword" @signout="signOut"/></div></header>
       <main class="content" id="main-content"><RouterView :key="route.path"/></main>
     </div>
   </div>

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createRouter, createMemoryHistory } from 'vue-router'
 import FloatingAgent from './FloatingAgent.vue'
 import { components } from '../ui'
 import { api } from '../../api'
@@ -13,12 +14,27 @@ vi.mock('../ui/feedback', () => ({
   CdcMessageBox: { confirm: vi.fn().mockResolvedValue() }
 }))
 
+/** 浮窗用 useRouter 跳详情页，测试里必须有 router 才能断言跳转。 */
+function makeRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: { template: '<div/>' } },
+      { path: '/agent/chat', component: { template: '<div/>' } }
+    ]
+  })
+}
+
 async function mountPanel() {
+  const router = makeRouter()
+  await router.push('/')
+  await router.isReady()
   const wrapper = mount(FloatingAgent, {
     props: { open: true },
-    global: { components, stubs: { teleport: true } }
+    global: { components, plugins: [router], stubs: { teleport: true } }
   })
   await flushPromises()
+  wrapper.__router = router
   return wrapper
 }
 
@@ -258,5 +274,142 @@ describe('全局智能体浮窗', () => {
     finishStream()
     await flushPromises()
     expect(wrapper.find('.agent-float-pending').exists()).toBe(false)
+  })
+
+  /**
+   * 回归：点「停止」必须通知后端。
+   * 只 abort 本地 SSE 时，服务端会继续生成并落库，重开浮窗还能看到完整答案，等于没停。
+   */
+  it('点停止会通知后端停止生成', async () => {
+    streamMessage.mockImplementation(() => new Promise(() => {}))   // 永不结束
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('写个很长的分析')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+
+    // 生成中，发送按钮变成停止按钮
+    const stopBtn = wrapper.find('.agent-send-btn.is-stop')
+    expect(stopBtn.exists()).toBe(true)
+    await stopBtn.trigger('click')
+    await flushPromises()
+
+    const call = api.mock.calls.find(([path, options]) =>
+      path === '/agent/messages/2/stop' && options?.method === 'POST')
+    expect(call).toBeDefined()
+  })
+
+  /** 卸载（进沉浸式编辑器）只是脱离流，不能把后端生成杀掉。 */
+  it('组件卸载不会调用停止接口', async () => {
+    streamMessage.mockImplementation(() => new Promise(() => {}))
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('生成中切走')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+
+    wrapper.unmount()
+    await flushPromises()
+
+    const call = api.mock.calls.find(([path]) => path?.endsWith('/stop'))
+    expect(call).toBeUndefined()
+  })
+
+  /** 回归：浮窗的 MessageItem 之前没绑 @retry，失败消息点重试完全没反应。 */
+  it('失败消息点重试会重新请求生成', async () => {
+    api.mockImplementation(async (path, options) => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations') return { messages: [] }
+      if (path === '/agent/conversations/88/messages') {
+        return {
+          messages: [{
+            id: 2, role: 'assistant', content: '', status: 'FAILED',
+            errorMessage: '模型没有返回内容', createdAt: new Date().toISOString()
+          }]
+        }
+      }
+      if (path === '/agent/messages/2/regenerate' && options?.method === 'POST') {
+        return { assistantId: 9 }
+      }
+      return {}
+    })
+    localStorage.setItem('cdc-float-conv-general', '88')
+    const wrapper = await mountPanel()
+    // 打开动作才会触发 loadMessages（watch 不是 immediate）
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+
+    const retryBtn = wrapper.find('.agent-message-error button')
+    expect(retryBtn.exists()).toBe(true)
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    const call = api.mock.calls.find(([path]) => path === '/agent/messages/2/regenerate')
+    expect(call).toBeDefined()
+    // 重试后要接上新流，而不是只发请求
+    expect(streamMessage).toHaveBeenCalled()
+  })
+
+  /** 搜索服务没配时不该显示搜索开关，否则点了什么都不会发生。 */
+  it('未配置搜索时不显示搜索开关', async () => {
+    api.mockImplementation(async path => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model', searchConfigured: false }
+      if (path === '/agent/conversations') return { messages: [] }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    expect(wrapper.find('.agent-search-toggle').exists()).toBe(false)
+  })
+
+  /** 重新挂载时若消息仍是 STREAMING，要主动接回后端那条流，否则永远停在「生成中」。 */
+  it('消息处于生成中时打开浮窗会接回流', async () => {
+    api.mockImplementation(async path => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations') return { messages: [] }
+      if (path === '/agent/conversations/88/messages') {
+        return {
+          messages: [{
+            id: 7, role: 'assistant', content: '半截', status: 'STREAMING',
+            createdAt: new Date().toISOString()
+          }]
+        }
+      }
+      return {}
+    })
+    localStorage.setItem('cdc-float-conv-general', '88')
+    const wrapper = await mountPanel()
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+
+    const resumed = streamMessage.mock.calls.some(([id]) => id === 7)
+    expect(resumed).toBe(true)
+  })
+
+  /** 历史菜单「在详情页打开」要真的跳转，否则收敛入口后用户没有管理会话的出口。 */
+  it('历史菜单可以在详情页打开会话', async () => {
+    api.mockImplementation(async path => {
+      if (path === '/agent/status') return { configured: true, model: 'test-model' }
+      if (path === '/agent/conversations') return { messages: [] }
+      if (path.startsWith('/agent/conversations/by-context')) {
+        return [{ id: 101, title: '[FLOAT] 采购流程', updatedAt: new Date().toISOString() }]
+      }
+      return {}
+    })
+    const wrapper = await mountPanel()
+    await wrapper.find('[aria-label="历史会话"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('.agent-float-history-more').trigger('click')
+    await flushPromises()
+    const btn = wrapper.findAll('.agent-float-history-menu button')
+      .find(b => b.text().includes('在详情页打开'))
+    expect(btn).toBeDefined()
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.__router.currentRoute.value.path).toBe('/agent/chat')
+    expect(wrapper.__router.currentRoute.value.query.c).toBe('101')
   })
 })

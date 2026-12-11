@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowRightLeft, Bot, ChartColumnBig, Check, DatabaseZap, LayoutGrid, Settings, Workflow } from 'lucide-vue-next'
+import { ArrowRightLeft, ChartColumnBig, Check, DatabaseZap, LayoutGrid, Settings, Workflow } from 'lucide-vue-next'
 import { can, identity, roleNames } from '../auth'
 
 const route = useRoute()
@@ -19,11 +19,12 @@ const currentApp = computed(() => (route.path.startsWith('/dev') ? 'dev'
 
 // 顺序按使用频率排：先看数（分析）、再做数（开发）、再看管道（同步）、最后管连接；
 // 系统设置只给管理员，永远排在最后
+// 智能体不在这里：它是随处可用的浮窗，不再是一个「要去的地方」。
+// /agent/chat 仍保留，作为会话详情 / 分享落地 / 会话管理页，从浮窗历史进入。
 const apps = [
   { id: 'bi', label: '数据分析', icon: ChartColumnBig, to: '/bi/dashboards' },
   { id: 'dev', label: '数据开发', icon: Workflow, to: '/dev/flows' },
   { id: 'sync', label: '实时同步', icon: ArrowRightLeft, to: '/tasks' },
-  { id: 'agent', label: '智能体', icon: Bot, to: '/agent/chat' },
   { id: 'prep', label: '数据准备', icon: DatabaseZap, to: '/prep/datasets' },
   { id: 'settings', label: '系统设置', icon: Settings, to: '/settings', admin: true }
 ]

@@ -277,7 +277,8 @@
 }
 .agent-search-chip:hover { color: var(--primary); border-color: var(--primary); }
 .agent-search-overlay {
-  position: fixed; inset: 0; z-index: 500; background: rgba(0,0,0,.35);
+  /* 必须高于浮窗（700）：浮窗里点「搜索了 N 个网页」时，抽屉不能被浮窗盖住 */
+  position: fixed; inset: 0; z-index: 800; background: rgba(0,0,0,.35);
   display: flex; justify-content: flex-end;
 }
 .agent-search-drawer {
@@ -349,6 +350,13 @@
 .agent-float-history-list { max-height: 300px; overflow-y: auto; }
 .agent-float-history-head { padding: 4px 8px 6px; font-size: 11px; color: var(--muted-fg); }
 .agent-float-history-empty { padding: 16px 8px; text-align: center; font-size: 11.5px; color: var(--muted-fg); }
+/* 会话管理只在详情页有，浮窗底部给一个出口 */
+.agent-float-history-foot { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.agent-float-history-all {
+  display: block; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--muted-fg); font-size: 11.5px; text-align: left; cursor: pointer;
+}
+.agent-float-history-all:hover { background: var(--hover); color: var(--fg); }
 .agent-float-history-row { position: relative; display: flex; align-items: center; gap: 2px; }
 .agent-float-history-item {
   display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0;
