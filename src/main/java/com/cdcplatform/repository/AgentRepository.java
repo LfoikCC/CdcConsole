@@ -36,8 +36,8 @@ public class AgentRepository {
     // ------------------------------------------------------------ conversations
 
     public List<Conversation> conversations(long ownerId, String keyword, int page, int size) {
-        // 浮窗会话标题带 [FLOAT] 前缀，只在浮窗内部用，不出现在左侧会话树
-        String where = " WHERE c.owner_id = :owner AND c.title NOT LIKE '[FLOAT]%'";
+        // 浮窗会话也要出现在左侧会话树里（按 context_key 分组），所以不再按 [FLOAT] 前缀过滤
+        String where = " WHERE c.owner_id = :owner";
         var spec = jdbc.sql("SELECT c.* FROM agent_conversation c" + where
                         + (keyword == null || keyword.isBlank() ? "" : " AND LOWER(c.title) LIKE :keyword")
                         + " ORDER BY c.updated_at DESC, c.id DESC LIMIT :limit OFFSET :offset")
@@ -49,7 +49,8 @@ public class AgentRepository {
 
     public long countConversations(long ownerId, String keyword) {
         boolean hasKeyword = keyword != null && !keyword.isBlank();
-        var spec = jdbc.sql("SELECT COUNT(*) FROM agent_conversation c WHERE c.owner_id = :owner AND c.title NOT LIKE '[FLOAT]%'"
+        // 与 conversations 保持一致：浮窗会话也计入总数，否则树里分页数对不上
+        var spec = jdbc.sql("SELECT COUNT(*) FROM agent_conversation c WHERE c.owner_id = :owner"
                         + (hasKeyword ? " AND LOWER(c.title) LIKE :keyword" : ""))
                 .param("owner", ownerId);
         if (hasKeyword) spec = spec.param("keyword", "%" + keyword.toLowerCase() + "%");
@@ -106,7 +107,8 @@ public class AgentRepository {
                 rs.getObject("created_at", java.time.OffsetDateTime.class),
                 rs.getObject("updated_at", java.time.OffsetDateTime.class),
                 rs.getObject("last_message_at", java.time.OffsetDateTime.class),
-                rs.getObject("folder_id", Long.class));
+                rs.getObject("folder_id", Long.class),
+                rs.getString("context_key"));
     }
 
     // ------------------------------------------------------------ messages

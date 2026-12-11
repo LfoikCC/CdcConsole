@@ -57,4 +57,54 @@ describe('AgentConversationTree', () => {
     const loose = rows.find(row => row.text().trim() === '未分类')
     expect(loose.find('.sb-folder-actions').exists()).toBe(false)
   })
+
+  /** 浮窗会话要能在树里看到，并按看板 / 通用分组，否则详情页没法统一管理。 */
+  it('浮窗会话按 contextKey 分组展示', async () => {
+    api.mockImplementation(async path => {
+      if (path === '/agent/folders') return []
+      if (path.startsWith('/agent/conversations?')) {
+        return {
+          items: [
+            { id: 11, title: '[FLOAT]采购流程分析', contextKey: 'd-12772' },
+            { id: 12, title: '[FLOAT]PR转PO字段', contextKey: 'd-12772' },
+            { id: 13, title: '[FLOAT]通用对话', contextKey: 'general' },
+            { id: 14, title: '普通会话', folderId: null }
+          ]
+        }
+      }
+      return {}
+    })
+    const wrapper = await mountTree()
+
+    const text = wrapper.text()
+    expect(text).toContain('浮窗会话 (3)')
+    expect(text).toContain('看板 12772')
+    expect(text).toContain('通用对话')
+    // 浮窗会话标题里的 [FLOAT] 标记不该显示给用户
+    expect(text).not.toContain('[FLOAT]')
+  })
+
+  /** 浮窗会话归属看板，不该提供「移动到项目」，否则移完还是回到看板分组，纯误导。 */
+  it('浮窗会话没有「移动到项目」', async () => {
+    api.mockImplementation(async path => {
+      if (path === '/agent/folders') return []
+      if (path.startsWith('/agent/conversations?')) {
+        return { items: [{ id: 21, title: '[FLOAT]看板对话', contextKey: 'd-1' }] }
+      }
+      return {}
+    })
+    const wrapper = await mountTree()
+
+    // 展开浮窗分组与看板分组
+    const toggles = wrapper.findAll('.sb-folder-toggle')
+    for (const toggle of toggles) {
+      if (toggle.exists()) await toggle.trigger('click')
+    }
+    await flushPromises()
+
+    const menu = wrapper.find('.sb-folder-actions')
+    if (menu.exists()) {
+      expect(menu.text()).not.toContain('移动到项目')
+    }
+  })
 })

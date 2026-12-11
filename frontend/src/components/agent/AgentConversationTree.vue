@@ -14,7 +14,8 @@ const router = useRouter()
 
 const folders = ref([])
 const conversations = ref([])
-const expanded = ref(new Set([0])) // 0 = 未分类，默认展开
+// 0 = 未分类；'float-root' = 浮窗会话分组。两者默认展开，二级看板分组默认折叠
+const expanded = ref(new Set([0, 'float-root']))
 const loading = ref(false)
 const folderDialog = ref(false)
 const folderForm = reactive({ id: null, name: '', parentId: null })
@@ -53,6 +54,18 @@ function toggle(id) {
   expanded.value = next
 }
 
+/** 浮窗会话标题带 [FLOAT] 标记，树里展示时去掉。 */
+function cleanFloatTitle(title) {
+  return String(title || '').replace(/^\[FLOAT\]\s*/, '') || '未命名对话'
+}
+
+/** 浮窗会话的分组名：d-<看板ID> 显示成「看板 N」，general 显示成通用。 */
+function floatGroupLabel(key) {
+  if (key === 'general') return '通用对话'
+  const matched = /^d-(\d+)$/.exec(key)
+  return matched ? `看板 ${matched[1]}` : key
+}
+
 /** 扁平化：项目文件夹按层级排，每个文件夹下面挂自己的会话。 */
 const rows = computed(() => {
   const children = new Map()
@@ -62,7 +75,14 @@ const rows = computed(() => {
     children.get(key).push(folder)
   }
   const byFolder = new Map()
+  // 浮窗会话（有 contextKey）单独归组，不参与文件夹 / 未分类
+  const floatGroups = new Map()
   for (const chat of conversations.value) {
+    if (chat.contextKey) {
+      if (!floatGroups.has(chat.contextKey)) floatGroups.set(chat.contextKey, [])
+      floatGroups.get(chat.contextKey).push(chat)
+      continue
+    }
     const key = chat.folderId ?? 0
     if (!byFolder.has(key)) byFolder.set(key, [])
     byFolder.get(key).push(chat)
@@ -81,6 +101,22 @@ const rows = computed(() => {
     }
   }
   walk('root', 0)
+  // 浮窗会话：一级「浮窗会话」，二级按看板 / 通用分组，便于统一管理
+  const floatTotal = [...floatGroups.values()].reduce((sum, list) => sum + list.length, 0)
+  if (floatTotal > 0) {
+    out.push({ kind: 'folder', id: 'float-root', name: `浮窗会话 (${floatTotal})`, depth: 0, hasChildren: true, item: null })
+    if (expanded.value.has('float-root')) {
+      for (const [key, chats] of floatGroups) {
+        const groupId = `float-${key}`
+        out.push({ kind: 'folder', id: groupId, name: floatGroupLabel(key), depth: 1, hasChildren: true, item: null })
+        if (expanded.value.has(groupId)) {
+          for (const chat of chats) {
+            out.push({ kind: 'chat', id: chat.id, name: cleanFloatTitle(chat.title), depth: 2, item: chat })
+          }
+        }
+      }
+    }
+  }
   // 未分类放在最后，和文件夹树一样可以折叠
   const loose = byFolder.get(0) || []
   out.push({ kind: 'folder', id: 0, name: '未分类', depth: 0, hasChildren: loose.length > 0, item: null })
@@ -233,17 +269,18 @@ onBeforeUnmount(() => window.removeEventListener('cdc-agent-chat-change', onChan
         <MessageSquare :size="13"/><span class="sb-folder-name">{{ row.name }}</span>
       </button>
 
-      <!-- 未分类是虚拟分组，没有可执行的操作，别给它渲染空菜单 -->
-      <cdc-menu v-if="row.kind === 'chat' || (row.kind === 'folder' && row.id !== 0)"
+      <!-- 未分类和浮窗分组都是虚拟节点（id 是 0 或字符串），没有可执行的操作 -->
+      <cdc-menu v-if="row.kind === 'chat' || (row.kind === 'folder' && typeof row.id === 'number' && row.id !== 0)"
                 class="sb-folder-actions" label="更多操作">
-        <template v-if="row.kind === 'folder' && row.id !== 0">
+        <template v-if="row.kind === 'folder' && typeof row.id === 'number' && row.id !== 0">
           <button role="menuitem" @click="openFolderCreate(row.id)">新建子项目</button>
           <button role="menuitem" @click="openFolderRename(row)">重命名</button>
           <button role="menuitem" class="danger" @click="removeFolder(row)">删除项目</button>
         </template>
         <template v-else-if="row.kind === 'chat'">
           <button role="menuitem" @click="openRename(row)">重命名</button>
-          <button role="menuitem" @click="openMove(row)">移动到项目…</button>
+          <!-- 浮窗会话归属看板，移动进项目文件夹后仍按 contextKey 归组，给这个选项只会让人困惑 -->
+          <button v-if="!row.item?.contextKey" role="menuitem" @click="openMove(row)">移动到项目…</button>
           <button role="menuitem" class="danger" @click="removeChat(row)">删除对话</button>
         </template>
       </cdc-menu>

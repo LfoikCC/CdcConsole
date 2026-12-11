@@ -7,9 +7,15 @@ import java.util.List;
 public final class AgentModels {
     private AgentModels() {}
 
+    /**
+     * 会话。
+     *
+     * <p>contextKey 标识来源：浮窗会话是 {@code d-<看板ID>}（某个看板）或 {@code general}（通用），
+     * 普通会话为 null。左侧会话树用它把浮窗会话按看板分组展示。
+     */
     public record Conversation(long id, String title, int messageCount,
                                OffsetDateTime createdAt, OffsetDateTime updatedAt,
-                               OffsetDateTime lastMessageAt, Long folderId) {}
+                               OffsetDateTime lastMessageAt, Long folderId, String contextKey) {}
 
     public record Folder(long id, String name, Long parentId) {}
 
