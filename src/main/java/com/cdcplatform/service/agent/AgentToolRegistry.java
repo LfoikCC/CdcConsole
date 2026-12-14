@@ -57,33 +57,41 @@ public class AgentToolRegistry {
     public enum ToolKind { READ, PROPOSAL }
 
     /**
-     * @param role 当前登录用户角色，由服务端注入；写权限只认它，不认前端传的 mode。
+     * @param role   当前登录用户角色，由服务端注入；写权限只认它，不认前端传的 mode。
+     * @param flowId 正在编辑的数据流 ID（ETL 编辑页传入），用于让模型直接定位当前流。
      */
     public record AgentContext(long ownerId, Long dashboardId, String mode, boolean allowSearch,
-                               long assistantId, long conversationId, String role, String username) {
+                               long assistantId, long conversationId, String role, String username,
+                               Long flowId) {
         public AgentContext(long ownerId, Long dashboardId, String mode) {
-            this(ownerId, dashboardId, mode, false, 0L, 0L, null, null);
+            this(ownerId, dashboardId, mode, false, 0L, 0L, null, null, null);
         }
         public AgentContext(long ownerId, Long dashboardId, String mode, boolean allowSearch) {
-            this(ownerId, dashboardId, mode, allowSearch, 0L, 0L, null, null);
+            this(ownerId, dashboardId, mode, allowSearch, 0L, 0L, null, null, null);
         }
         public AgentContext(long ownerId, Long dashboardId, String mode, boolean allowSearch,
                             long assistantId) {
-            this(ownerId, dashboardId, mode, allowSearch, assistantId, 0L, null, null);
+            this(ownerId, dashboardId, mode, allowSearch, assistantId, 0L, null, null, null);
         }
         public AgentContext(long ownerId, Long dashboardId, String mode, boolean allowSearch,
                             long assistantId, String role, String username) {
-            this(ownerId, dashboardId, mode, allowSearch, assistantId, 0L, role, username);
+            this(ownerId, dashboardId, mode, allowSearch, assistantId, 0L, role, username, null);
+        }
+        /** 不涉及数据流上下文时的完整构造：flowId 留空。 */
+        public AgentContext(long ownerId, Long dashboardId, String mode, boolean allowSearch,
+                            long assistantId, long conversationId, String role, String username) {
+            this(ownerId, dashboardId, mode, allowSearch, assistantId, conversationId, role, username, null);
         }
         /** 生成前补上 assistantId，用于把 MCP 按需搜索的结果关联回这条消息。 */
         public AgentContext withAssistant(long id) {
-            return new AgentContext(ownerId, dashboardId, mode, allowSearch, id, conversationId, role, username);
+            return new AgentContext(ownerId, dashboardId, mode, allowSearch, id, conversationId, role, username, flowId);
         }
         public AgentContext withRole(String role, String username) {
             return new AgentContext(ownerId, dashboardId, mode, allowSearch, assistantId,
-                    conversationId, role, username);
+                    conversationId, role, username, flowId);
         }
         public boolean hasDashboard() { return dashboardId != null && dashboardId > 0; }
+        public boolean hasFlow() { return flowId != null && flowId > 0; }
         public boolean editing() { return "edit".equals(mode); }
         /** 看板写：管理员且当前在编辑页。发布页不能改结构。 */
         public boolean canWriteDashboard() { return "ADMIN".equals(role) && hasDashboard() && editing(); }

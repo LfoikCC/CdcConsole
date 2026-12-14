@@ -130,12 +130,13 @@ public class AgentChatService {
         // 搜索结果按 assistantId 收集，生成结束后落库展示。
         if (ctx == null) {
             ctx = new AgentToolRegistry.AgentContext(ownerId, null, null, useSearch, assistantId,
-                    conversationId, null, null);
+                    conversationId, null, null, null);
         } else {
             ctx = ctx.withAssistant(assistantId);
             if (useSearch && !ctx.allowSearch()) {
                 ctx = new AgentToolRegistry.AgentContext(ctx.ownerId(), ctx.dashboardId(),
-                        ctx.mode(), true, assistantId, ctx.conversationId(), ctx.role(), ctx.username());
+                        ctx.mode(), true, assistantId, ctx.conversationId(), ctx.role(), ctx.username(),
+                        ctx.flowId());
             }
         }
         cancelled.remove(assistantId);
@@ -177,18 +178,20 @@ public class AgentChatService {
         if (sources != null) repo.saveSearch(newId, old.searchJson());
         // 从落库的页面上下文还原看板/模式/搜索开关；角色用当前会话重取，权限降级立即生效
         Long dashboardId = null;
+        Long flowId = null;
         String mode = null;
         boolean allowSearch = false;
         if (old.contextJson() != null && !old.contextJson().isBlank()) {
             try {
                 JsonNode saved = json.readTree(old.contextJson());
                 if (saved.hasNonNull("dashboardId")) dashboardId = saved.get("dashboardId").asLong();
+                if (saved.hasNonNull("flowId")) flowId = saved.get("flowId").asLong();
                 if (saved.hasNonNull("mode")) mode = saved.get("mode").asText();
                 allowSearch = saved.path("allowSearch").asBoolean(false);
             } catch (Exception ignored) { }
         }
         AgentToolRegistry.AgentContext ctx = new AgentToolRegistry.AgentContext(
-                ownerId, dashboardId, mode, allowSearch, 0L, old.conversationId(), role, username)
+                ownerId, dashboardId, mode, allowSearch, 0L, old.conversationId(), role, username, flowId)
                 .withAssistant(newId);
         cancelled.remove(newId);
         generate(newId, old.conversationId(), history, lastUser.content(), config, sources, null, ctx,
@@ -295,6 +298,14 @@ public class AgentChatService {
                 }
                 if (ctx != null && ctx.canWriteDev()) {
                     addSystemPrompt(messages, AgentPromptBuilder.DEV_BLOCK);
+                    if (ctx.hasFlow()) {
+                        // 用户在 ETL 编辑页提问时，直接把「正在编辑哪条流」告诉模型，
+                        // 否则它会反问 flowId，或者去 list_flows 里猜一个同名流。
+                        addSystemPrompt(messages, "用户当前正在数据流编辑页，打开的是数据流 ID "
+                                + ctx.flowId() + "。涉及「这个流」「当前流」时指的就是它："
+                                + "先调 get_flow 读最新图定义再回答或修改，不要凭记忆；"
+                                + "修改一律用 propose_update_flow 产出待确认方案。");
+                    }
                 }
                 // 用户在要前端页面/组件时补一条硬约束：否则模型会反问「用 Vue 还是 React」
                 if (looksLikeFrontendRequest(userContent)) {
@@ -451,6 +462,7 @@ public class AgentChatService {
                     if (ctx != null) {
                         Map<String, Object> ctxMap = new LinkedHashMap<>();
                         ctxMap.put("dashboardId", ctx.dashboardId());
+                        ctxMap.put("flowId", ctx.flowId());
                         ctxMap.put("mode", ctx.mode());
                         ctxMap.put("allowSearch", ctx.allowSearch());
                         repo.saveContext(assistantId, json.writeValueAsString(ctxMap));

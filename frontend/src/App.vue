@@ -28,9 +28,10 @@ const appKey=computed(()=>route.path.startsWith('/dev')?'dev':route.path.startsW
 // 数据流编辑器是沉浸式页面：左侧导航固定占 240px，画布本来就不够用
 const immersive=computed(()=>route.meta?.immersive===true)
 // 全局智能体浮窗：智能体页本身不需要，沉浸式编辑器也不显示
-// 看板编辑页是 AI 生成卡片的主入口：即使沉浸式布局也要保留浮窗
+// 两个例外要保留浮窗：看板编辑页（AI 生成卡片的入口）、数据流编辑页（AI 改 ETL 的入口）
 const dashboardEditor=computed(()=>/^\/bi\/dashboards\/[^/]+\/edit$/.test(route.path))
-const agentFabVisible=computed(()=>appKey.value!=='agent'&&(!immersive.value||dashboardEditor.value))
+const flowEditor=computed(()=>/^\/dev\/flows\/(new|\d+\/edit)$/.test(route.path))
+const agentFabVisible=computed(()=>appKey.value!=='agent'&&(!immersive.value||dashboardEditor.value||flowEditor.value))
 const agentFabOpen=ref(false)
 const fabDrag=useNativeDrag('cdc-float-fab-pos')
 const fabEl=fabDrag.elRef

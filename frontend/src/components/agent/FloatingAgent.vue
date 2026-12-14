@@ -13,7 +13,7 @@ import SearchResultDrawer from './SearchResultDrawer.vue'
 import { listProposals, confirmProposal, rejectProposal } from '../../agent/proposals'
 import Composer from './Composer.vue'
 import { streamMessage } from '../../agent/stream'
-import { pageContext } from '../../agent/pageContext'
+import { pageContext, currentContext } from '../../agent/pageContext'
 import { useNativeDrag } from '../../agent/useNativeDrag'
 
 const STORAGE_KEY = 'cdc-floating-conversation-id'
@@ -80,16 +80,22 @@ function resumePending() {
   pendingTimer = setInterval(() => { pendingSeconds.value += 1 }, 1000)
 }
 
-const hasContext = computed(() => !!pageContext.dashboardId)
+const hasContext = computed(() => !!pageContext.dashboardId || !!pageContext.flowId)
+/** ETL 编辑页：提示词和「已感知」文案都要换成数据流语境。 */
+const inFlowEditor = computed(() => !!pageContext.flowId)
 const suggestions = computed(() => {
+  if (inFlowEditor.value) {
+    return ['这条流的逻辑有什么问题？', '帮我优化其中的 SQL 算子', '加一步按日期过滤']
+  }
   if (!hasContext.value) return ['帮我写一段 SQL', '解释一下这个字段的含义']
   return pageContext.mode === 'edit'
     ? ['这张看板的指标配置有什么问题？', '帮我检查卡片的数据集']
     : ['这张看板有哪些卡片？', '第 1 张卡片的数据口径是什么？']
 })
 
-/** 会话按页面隔离：每个看板一条，没有看板时共用一个通用会话。 */
+/** 会话按页面隔离：每个看板 / 每条数据流一条，没有上下文时共用一个通用会话。 */
 function storageKey() {
+  if (pageContext.flowId) return `cdc-float-conv-f-${pageContext.flowId}`
   return pageContext.dashboardId
     ? `cdc-float-conv-d-${pageContext.dashboardId}`
     : 'cdc-float-conv-general'
@@ -97,6 +103,7 @@ function storageKey() {
 
 /** 发给后端的归属标识，和 storageKey 的语义一致但更短。 */
 function contextKey() {
+  if (pageContext.flowId) return `f-${pageContext.flowId}`
   return pageContext.dashboardId ? `d-${pageContext.dashboardId}` : 'general'
 }
 
@@ -282,8 +289,11 @@ async function switchConversation(id) {
 }
 
 function conversationTitle() {
-  if (!pageContext.dashboardId) return '[FLOAT]通用对话'
   const name = (pageContext.title || '').trim()
+  if (pageContext.flowId) {
+    return name ? `[FLOAT]${name}` : `[FLOAT]数据流 ${pageContext.flowId}`
+  }
+  if (!pageContext.dashboardId) return '[FLOAT]通用对话'
   return name ? `[FLOAT]${name}` : `[FLOAT]看板 ${pageContext.dashboardId}`
 }
 
@@ -515,9 +525,7 @@ function postMessage(conversationIdValue, content, search, attachments) {
     method: 'POST',
     body: JSON.stringify({
       content, search, attachments,
-      context: hasContext.value
-        ? { dashboardId: pageContext.dashboardId, mode: pageContext.mode }
-        : null
+      context: currentContext()
     })
   })
 }
@@ -651,8 +659,8 @@ function syncConversation() {
   }
 }
 
-watch(() => pageContext.dashboardId, async () => {
-  // 换看板只脱离当前流：上一个看板的回答继续跑完，回来还能看到
+watch(() => [pageContext.dashboardId, pageContext.flowId], async () => {
+  // 换看板 / 换数据流只脱离当前流：上一个回答继续跑完，回来还能看到
   if (busy.value) detach()
   error.value = ''
   toolStatus.value = null
@@ -754,7 +762,7 @@ onBeforeUnmount(() => {
     <div class="agent-float-context">
       <template v-if="hasContext">
         <Globe :size="13"/>
-        <span>已感知：{{ pageContext.mode === 'edit' ? '编辑中' : '看板' }}「{{ pageContext.title }}」</span>
+        <span>已感知：{{ inFlowEditor ? '数据流' : (pageContext.mode === 'edit' ? '编辑中' : '看板') }}「{{ pageContext.title }}」</span>
       </template>
       <template v-else><Sparkles :size="13"/><span>随时提问，回答由 AI 生成</span></template>
     </div>

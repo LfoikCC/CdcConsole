@@ -59,11 +59,14 @@ function cleanFloatTitle(title) {
   return String(title || '').replace(/^\[FLOAT\]\s*/, '') || '未命名对话'
 }
 
-/** 浮窗会话的分组名：d-<看板ID> 显示成「看板 N」，general 显示成通用。 */
+/** 浮窗会话的分组名：d-<看板ID> / f-<数据流ID> 显示成看板 / 数据流，general 显示成通用。 */
 function floatGroupLabel(key) {
   if (key === 'general') return '通用对话'
-  const matched = /^d-(\d+)$/.exec(key)
-  return matched ? `看板 ${matched[1]}` : key
+  const dashboard = /^d-(\d+)$/.exec(key)
+  if (dashboard) return `看板 ${dashboard[1]}`
+  const flow = /^f-(\d+)$/.exec(key)
+  if (flow) return `数据流 ${flow[1]}`
+  return key
 }
 
 /** 扁平化：项目文件夹按层级排，每个文件夹下面挂自己的会话。 */

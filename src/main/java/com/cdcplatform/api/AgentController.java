@@ -403,17 +403,23 @@ public class AgentController {
         // 总是带上角色：写权限只认服务端注入的 role，不认前端传的 mode
         var currentUser = user(authentication);
         Long dashboardId = null;
+        Long flowId = null;
         String mode = null;
         if (body.get("context") instanceof Map<?, ?> map) {
             try {
                 Object value = map.get("dashboardId");
                 if (value != null) dashboardId = Long.valueOf(String.valueOf(value));
             } catch (NumberFormatException ignored) { }
+            try {
+                // ETL 编辑页传入正在编辑的数据流，模型据此直接 get_flow，不必再让用户报 ID
+                Object value = map.get("flowId");
+                if (value != null) flowId = Long.valueOf(String.valueOf(value));
+            } catch (NumberFormatException ignored) { }
             mode = map.get("mode") == null ? null : String.valueOf(map.get("mode"));
         }
         AgentToolRegistry.AgentContext ctx = new AgentToolRegistry.AgentContext(
                 currentUser.id(), dashboardId, mode, false, 0L, id,
-                currentUser.role(), currentUser.username());
+                currentUser.role(), currentUser.username(), flowId);
         return ResponseEntity.status(HttpStatus.ACCEPTED)
                 .body(chats.send(userId(authentication), id, content, search, attachmentIds, ctx));
     }

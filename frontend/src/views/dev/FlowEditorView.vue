@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronDown, ChevronUp, Play, Save, Search, ShieldCheck } from 'lucide-vue-next'
 import { allDatasets, api } from '../../api'
+import { setFlowContext, clearDashboardContext } from '../../agent/pageContext'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
 import FlowCanvas from '../../components/dev/FlowCanvas.vue'
 import NodeDrawer from '../../components/dev/NodeDrawer.vue'
@@ -390,12 +391,28 @@ function onAgentFlowChange(event) {
   load()
 }
 
+/**
+ * 把「正在编辑哪条数据流」告诉智能体浮窗。
+ *
+ * <p>没有这一步，浮窗只会走通用对话：用户说「这个流」时模型不知道指谁，
+ * 只能反问 flowId 或在 list_flows 里猜一条同名的。
+ */
+function syncAgentContext() {
+  if (flowId.value) setFlowContext({ flowId: flowId.value, title: name.value })
+  else clearDashboardContext()
+}
+
+// 用户改名字后浮窗顶部要跟着变，否则显示的还是上次保存的名称
+watch([flowId, name], syncAgentContext)
+
 onMounted(() => {
   load()
+  syncAgentContext()
   window.addEventListener('cdc-flow-change', onAgentFlowChange)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('cdc-flow-change', onAgentFlowChange)
+  clearDashboardContext()
 })
 </script>
 

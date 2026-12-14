@@ -5,7 +5,7 @@ import FloatingAgent from './FloatingAgent.vue'
 import { components } from '../ui'
 import { api } from '../../api'
 import { streamMessage } from '../../agent/stream'
-import { setDashboardContext, clearDashboardContext } from '../../agent/pageContext'
+import { setDashboardContext, setFlowContext, clearDashboardContext } from '../../agent/pageContext'
 
 vi.mock('../../api', () => ({ api: vi.fn(), upload: vi.fn() }))
 vi.mock('../../agent/stream', () => ({ streamMessage: vi.fn() }))
@@ -84,6 +84,28 @@ describe('全局智能体浮窗', () => {
       path === '/agent/conversations/88/messages' && options?.method === 'POST')
     expect(call).toBeDefined()
     expect(JSON.parse(call[1].body).context).toEqual({ dashboardId: 7, mode: 'edit' })
+  })
+
+  it('ETL 编辑页显示已感知数据流并给出数据流问题', async () => {
+    setFlowContext({ flowId: 12, title: '订单同步' })
+    const wrapper = await mountPanel()
+    const bar = wrapper.find('.agent-float-context').text()
+    expect(bar).toContain('数据流')
+    expect(bar).toContain('订单同步')
+    expect(wrapper.find('.agent-float-empty').text()).toContain('这条流的逻辑')
+  })
+
+  it('发送时把 flowId 一起提交，模型才知道改哪条流', async () => {
+    setFlowContext({ flowId: 12, title: '订单同步' })
+    const wrapper = await mountPanel()
+    await wrapper.find('.agent-composer-input').setValue('加一步日期过滤')
+    await flushPromises()
+    await wrapper.find('.agent-send-btn').trigger('click')
+    await flushPromises()
+    const call = api.mock.calls.find(([path, options]) =>
+      path === '/agent/conversations/88/messages' && options?.method === 'POST')
+    expect(call).toBeDefined()
+    expect(JSON.parse(call[1].body).context).toEqual({ flowId: 12, mode: 'edit' })
   })
 
   it('关闭时发出事件', async () => {
