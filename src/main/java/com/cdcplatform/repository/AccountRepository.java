@@ -1,5 +1,6 @@
 package com.cdcplatform.repository;
 
+import com.cdcplatform.config.SecretCipher;
 import com.cdcplatform.model.Account;
 import com.cdcplatform.model.Types.AccountType;
 import com.cdcplatform.model.Types.Capability;
@@ -53,7 +54,7 @@ public class AccountRepository {
                         "VALUES(:id,:name,:type,:host,:port,:db,:user,:password,:extra,:enabled,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
                 .param("id", id).param("name", account.name()).param("type", account.accountType().name())
                 .param("host", account.host()).param("port", account.port()).param("db", account.databaseName())
-                .param("user", account.username()).param("password", account.password())
+                .param("user", account.username()).param("password", SecretCipher.encrypt(account.password()))
                 .param("extra", write(account.extra())).param("enabled", account.enabled())
                 .update();
         return id;
@@ -63,6 +64,7 @@ public class AccountRepository {
         Account current = account(id, true);
         String password = account.password();
         if (password == null || password.isBlank() || "******".equals(password)) {
+            // current 取的是 includeSecrets=true，已经是明文；下面写库时统一加密
             password = current.password();
         }
         Map<String, Object> extra = account.extra() == null ? Map.of() : account.extra();
@@ -70,7 +72,7 @@ public class AccountRepository {
                         "username=:user,password=:password,extra_json=:extra,enabled=:enabled,updated_at=CURRENT_TIMESTAMP WHERE id=:id")
                 .param("id", id).param("name", account.name()).param("type", account.accountType().name())
                 .param("host", account.host()).param("port", account.port()).param("db", account.databaseName())
-                .param("user", account.username()).param("password", password)
+                .param("user", account.username()).param("password", SecretCipher.encrypt(password))
                 .param("extra", write(extra)).param("enabled", account.enabled())
                 .update();
     }
@@ -145,13 +147,13 @@ public class AccountRepository {
     }
 
     private Account read(ResultSet rs, boolean includeSecrets) throws SQLException {
-        String password = rs.getString("password");
-        boolean hasPassword = password != null && !password.isBlank();
+        String stored = rs.getString("password");
+        boolean hasPassword = stored != null && !stored.isBlank();
         return new Account(rs.getLong("id"), rs.getString("name"),
                 AccountType.valueOf(rs.getString("account_type")),
                 rs.getString("host"), (Integer) rs.getObject("port", Integer.class),
                 rs.getString("database_name"), rs.getString("username"),
-                includeSecrets ? password : null, hasPassword,
+                includeSecrets ? SecretCipher.decrypt(stored) : null, hasPassword,
                 readMap(rs.getString("extra_json")), rs.getBoolean("enabled"),
                 rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class));

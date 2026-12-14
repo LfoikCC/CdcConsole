@@ -13,7 +13,7 @@ import FloatingAgent from './components/agent/FloatingAgent.vue'
 import { useNativeDrag } from './agent/useNativeDrag'
 import { CdcMessage } from './components/ui/feedback'
 import { api } from './api'
-import { identity, roleNames, logout, clearIdentity } from './auth'
+import { identity, roleNames, logout, clearIdentity, checkIdentity } from './auth'
 import logoLight from './assets/fluxa-logo.svg'
 import logoDark from './assets/fluxa-logo-dark.svg'
 import { toggleTheme } from './theme'
@@ -116,14 +116,26 @@ function refresh(){window.dispatchEvent(new Event('cdc-runtime-change'));schedul
 function openPassword(){Object.assign(password,{currentPassword:'',password:'',confirmation:''});passwordDialog=true}
 function clear(){store.disconnectRuntime();store.$reset();taskCount.value=null;profile.value=false;passwordDialog.value=false}
 function expired(){clearIdentity();if(route.path!=='/login')router.replace({path:'/login',query:{redirect:route.fullPath}})}
+/** 服务不可用时的重试：重新探一次身份，通了就整页重载回到正常外壳。 */
+async function retryConnect(){identity.checked=false;identity.offline=false;await checkIdentity();if(identity.user)window.location.reload()}
+function onChunkError(){CdcMessage.error('页面资源已更新，请刷新页面后继续')}
+/** 渲染期未捕获异常的统一提示：至少让用户知道发生了什么，而不是对着空白页面。 */
+function onFatalError(event){CdcMessage.error(event?.detail?.message || '页面出现异常，请刷新后重试')}
 async function signOut(){try{await logout()}catch(e){CdcMessage.error(e.message)}finally{router.replace('/login')}}
 async function changePassword(){if(password.password!==password.confirmation){CdcMessage.error('两次新密码不一致');return}busy.value=true;try{await api('/auth/password',{method:'PUT',body:JSON.stringify(password)});CdcMessage.success('密码已修改，请重新登录');expired()}catch(e){CdcMessage.error(e.message)}finally{busy.value=false}}
 watch(()=>identity.user,async user=>{if(user){store.connectRuntime();await Promise.allSettled([store.loadConnections(),counts()])}else clear()},{immediate:true})
-onMounted(()=>{window.addEventListener('cdc-session-expired',expired);window.addEventListener('cdc-clear-session',clear);window.addEventListener('cdc-runtime-change',scheduleCounts);window.addEventListener('cdc-counts-change',scheduleCounts);window.addEventListener('cdc-agent-status-change',loadAgentStatus);loadAgentStatus()})
-onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.removeEventListener('cdc-session-expired',expired);window.removeEventListener('cdc-clear-session',clear);window.removeEventListener('cdc-runtime-change',scheduleCounts);window.removeEventListener('cdc-counts-change',scheduleCounts);window.removeEventListener('cdc-agent-status-change',loadAgentStatus)})
+onMounted(()=>{window.addEventListener('cdc-session-expired',expired);window.addEventListener('cdc-clear-session',clear);window.addEventListener('cdc-runtime-change',scheduleCounts);window.addEventListener('cdc-counts-change',scheduleCounts);window.addEventListener('cdc-agent-status-change',loadAgentStatus);window.addEventListener('cdc-chunk-load-error',onChunkError);window.addEventListener('cdc-fatal-error',onFatalError);loadAgentStatus()})
+onUnmounted(()=>{clearTimeout(countsTimer);store.disconnectRuntime();window.removeEventListener('cdc-session-expired',expired);window.removeEventListener('cdc-clear-session',clear);window.removeEventListener('cdc-runtime-change',scheduleCounts);window.removeEventListener('cdc-counts-change',scheduleCounts);window.removeEventListener('cdc-agent-status-change',loadAgentStatus);window.removeEventListener('cdc-chunk-load-error',onChunkError);window.removeEventListener('cdc-fatal-error',onFatalError)})
 </script>
 <template>
   <RouterView v-if="route.path==='/login'"/>
+  <div v-else-if="identity.offline" class="service-down">
+    <div class="service-down-card">
+      <h1>无法连接到服务</h1>
+      <p>后端可能正在重启，或者网络暂时不通。稍等几秒再试。</p>
+      <button class="console-btn primary" @click="retryConnect">重试连接</button>
+    </div>
+  </div>
   <div v-else-if="identity.user" class="app">
     <button v-if="drawer&&!immersive" class="sidebar-scrim" aria-label="关闭导航" @click="drawer=false"/>
     <aside v-if="!immersive" class="sidebar" :class="{'is-open':drawer,'is-collapsed':collapsed}">

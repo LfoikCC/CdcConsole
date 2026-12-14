@@ -1,5 +1,6 @@
 package com.cdcplatform.service;
 
+import com.cdcplatform.config.SecretCipher;
 import com.cdcplatform.model.Types.AlertType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.mail.internet.InternetAddress;
@@ -27,15 +28,20 @@ public class AlertMailService {
     private final AtomicBoolean sending=new AtomicBoolean();
     public AlertMailService(JdbcClient jdbc, ObjectMapper json) { this.jdbc=jdbc; this.json=json; }
     public Config config(boolean secret) {
-        return jdbc.sql("SELECT * FROM mail_config WHERE id=1").query((rs,n)->new Config(rs.getBoolean("enabled"),rs.getString("host"),rs.getInt("port"),rs.getString("secure"),rs.getString("username"),secret?rs.getString("password"):"",rs.getString("from_name"),rs.getString("from_email"),!rs.getString("password").isEmpty())).single();
+        return jdbc.sql("SELECT * FROM mail_config WHERE id=1").query((rs,n)->{
+            String stored=rs.getString("password");
+            return new Config(rs.getBoolean("enabled"),rs.getString("host"),rs.getInt("port"),rs.getString("secure"),rs.getString("username"),
+                    secret?SecretCipher.decrypt(stored):"",rs.getString("from_name"),rs.getString("from_email"),stored!=null&&!stored.isEmpty());
+        }).single();
     }
     public Config save(Config value) {
         if(value.port()<1||value.port()>65535||!Set.of("none","ssl","starttls").contains(value.secure())) throw new IllegalArgumentException("SMTP 端口或加密方式无效");
         validateTransport(value.host(), value.port(), value.secure());
         if(value.enabled()) { if(value.host()==null||value.host().isBlank()) throw new IllegalArgumentException("请填写 SMTP 服务器"); address(value.fromEmail()); }
+        // 留空表示「不修改」：config(true) 已经解出明文，这里统一加密后写回
         String password=value.password()==null||value.password().isEmpty()?config(true).password():value.password();
         jdbc.sql("UPDATE mail_config SET enabled=:e,host=:h,port=:p,secure=:s,username=:u,password=:w,from_name=:n,from_email=:f WHERE id=1")
-            .param("e",value.enabled()).param("h",Objects.toString(value.host(),"").trim()).param("p",value.port()).param("s",value.secure()).param("u",Objects.toString(value.username(),"")).param("w",password).param("n",Objects.toString(value.fromName(),"")).param("f",Objects.toString(value.fromEmail(),"").trim()).update();
+            .param("e",value.enabled()).param("h",Objects.toString(value.host(),"").trim()).param("p",value.port()).param("s",value.secure()).param("u",Objects.toString(value.username(),"")).param("w",SecretCipher.encrypt(password)).param("n",Objects.toString(value.fromName(),"")).param("f",Objects.toString(value.fromEmail(),"").trim()).update();
         return config(false);
     }
     static void address(String value) {

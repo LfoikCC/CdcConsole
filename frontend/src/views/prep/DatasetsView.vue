@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Archive, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CirclePlus, Code2, Database,
-  FileSpreadsheet, Folder, RefreshCw, Search, Table2
+  FileSpreadsheet, Folder, RefreshCw, Search, Table2, TriangleAlert
 } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
@@ -14,6 +14,8 @@ const router = useRouter()
 const datasets = ref([])
 const folders = ref([])
 const loading = ref(false)
+// 请求失败和「真的没有数据」必须分开：以前失败也走空态，用户会以为数据集被删了
+const error = ref('')
 const q = ref('')
 const type = ref('')
 const edit = reactive({
@@ -95,6 +97,7 @@ function scopeParam() {
  */
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     const scope = scopeParam()
     const params = new URLSearchParams({ page: String(page.value), size: String(PAGE_SIZE) })
@@ -123,7 +126,7 @@ async function load() {
       await load()
     }
   } catch (e) {
-    CdcMessage.error(e.message)
+    error.value = e.message || '加载失败'
   } finally {
     loading.value = false
   }
@@ -351,7 +354,12 @@ async function remove(item) {
           </tr>
         </tbody>
       </table>
-      <div v-if="!loading && !datasets.length" class="empty-state">
+      <div v-if="error" class="empty-state">
+        <TriangleAlert :size="34"/>
+        <p>加载失败：{{ error }}</p>
+        <button class="console-btn" @click="load">重试</button>
+      </div>
+      <div v-else-if="!loading && !datasets.length" class="empty-state">
         <Database :size="34"/>
         <p>{{ q || type ? '当前筛选下没有数据集' : (currentFolder ? '这个目录还是空的' : '根目录下还没有数据集') }}</p>
         <button v-if="isAdmin && !q && !type" class="console-btn primary" @click="createDataset">

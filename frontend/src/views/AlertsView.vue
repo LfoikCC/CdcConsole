@@ -1,7 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { CdcMessage } from '../components/ui/feedback'
-import { Bell, Check, CheckCheck, RefreshCw } from 'lucide-vue-next'
+import { Bell, Check, CheckCheck, RefreshCw, TriangleAlert } from 'lucide-vue-next'
 import { api } from '../api'
 import { useAppStore } from '../stores/app'
 import MailSubscriptions from '../components/MailSubscriptions.vue'
@@ -12,6 +12,8 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
+// 加载失败不能显示成「当前没有告警」——运维会以为真的没告警
+const error = ref('')
 const status = ref('')
 const counts = ref({ open: 0, acknowledged: 0, resolved: 0, total: 0 })
 const tab = ref('alerts')
@@ -35,6 +37,7 @@ onBeforeUnmount(() => window.removeEventListener('cdc-runtime-change', refresh))
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     const params = new URLSearchParams({ page: String(page.value - 1), size: String(pageSize) })
     if (status.value) params.set('status', status.value)
@@ -44,7 +47,7 @@ async function load() {
     counts.value = data.counts || counts.value
     await store.loadAlerts()
   } catch (e) {
-    CdcMessage.error(e.message)
+    error.value = e.message || '加载失败'
   } finally {
     loading.value = false
   }
@@ -114,7 +117,12 @@ async function action(row, name) {
         </template>
       </cdc-table-column>
       <template #empty>
-        <div class="empty-state"><Bell :size="34"/><div>{{ status ? '当前筛选下没有告警' : '当前没有告警' }}</div></div>
+        <div v-if="error" class="empty-state">
+          <TriangleAlert :size="34"/>
+          <div>加载失败：{{ error }}</div>
+          <button class="console-btn" @click="load">重试</button>
+        </div>
+        <div v-else class="empty-state"><Bell :size="34"/><div>{{ status ? '当前筛选下没有告警' : '当前没有告警' }}</div></div>
       </template>
     </cdc-table>
     <div v-if="total > pageSize" class="log-pagination">

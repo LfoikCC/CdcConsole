@@ -501,12 +501,24 @@ public class DevFlowExecutor {
     // -------------------------------------------------------------- preview
 
     /** 预览某个节点：只跑它的祖先子图，输入节点最多扫 previewScanRows 行。 */
+    /** 按 id 预览：从库里读图，委托给下面的内存版本。 */
     public PreviewResult preview(long flowId, String nodeKey, int limit) {
+        DevFlow flow = flows.flow(flowId);
+        return preview(flows.parseGraph(flow.graphJson()), nodeKey, limit);
+    }
+
+    /**
+     * 直接预览内存里的图，不读写 {@code dev_flow}。
+     *
+     * <p>编辑器里「点预览」不该顺手把草稿保存掉，所以前端把当前画布直接传进来。
+     * 顺带让「还没保存过的新数据流」也能预览，不必先创建一条空流。
+     *
+     * <p>预览本身始终只读：输出节点跳过、子流程不展开，不写目标库。
+     */
+    public PreviewResult preview(DevGraph graph, String nodeKey, int limit) {
         long started = System.currentTimeMillis();
         // 预览固定最多 100 行：够看清数据形态，又不至于把大宽表整页渲染到抽屉里
         int safeLimit = Math.max(1, Math.min(limit, 100));
-        DevFlow flow = flows.flow(flowId);
-        DevGraph graph = flows.parseGraph(flow.graphJson());
         DevNode target = graph.nodes().stream()
                 .filter(n -> nodeKey.equals(n.id()))
                 .findFirst()

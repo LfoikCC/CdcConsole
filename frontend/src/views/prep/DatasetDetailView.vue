@@ -9,7 +9,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Archive, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
-  Download, Pencil, RefreshCw, RotateCcw, Search, Trash2
+  Download, Pencil, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert
 } from 'lucide-vue-next'
 import { api, upload } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
@@ -24,6 +24,8 @@ const id = computed(() => route.params.id)
 const detail = ref(null)
 const accounts = ref([])
 const loading = ref(false)
+// 没有这个分支时，接口失败会留下一个完全空白的页面，用户只能看到一条 4 秒后消失的提示
+const error = ref('')
 const tab = ref('schema')
 const isAdmin = computed(() => can('admin'))
 
@@ -134,10 +136,11 @@ const pageCount = computed(() => Math.max(1, Math.ceil(table.total / table.size)
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     detail.value = await api(`/datasets/${id.value}`)
   } catch (e) {
-    CdcMessage.error(e.message)
+    error.value = e.message || '加载失败'
   } finally {
     loading.value = false
   }
@@ -401,7 +404,14 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="detail" class="dataset-page">
+  <div v-if="error" class="empty-state">
+    <TriangleAlert :size="34"/>
+    <p>加载失败：{{ error }}</p>
+    <button class="console-btn" @click="load">重试</button>
+    <button class="console-btn" @click="router.push('/prep/datasets')">返回列表</button>
+  </div>
+  <div v-else-if="!detail && loading" class="empty-state"><p>加载中…</p></div>
+  <div v-else-if="detail" class="dataset-page">
     <div class="dataset-crumb">
       <button class="link-btn" @click="router.push('/prep/datasets')"><ArrowLeft :size="13"/>数据集</button>
       <span>/</span><span class="cur">{{ detail.name }}</span>

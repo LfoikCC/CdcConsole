@@ -9,7 +9,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -38,14 +40,17 @@ public class TaskSubscriptionService {
     private final RuntimeEventService events;
     private final ObjectMapper json;
     private final RecoveryService recoveries;
+    private final TransactionTemplate transaction;
     private final Set<Long> activeInitializations = ConcurrentHashMap.newKeySet();
 
     public TaskSubscriptionService(TaskRepository tasks, TaskSubscriptionRepository subscriptions, ConfigRepository configs,
                                    CaptureGroupService captureGroups, ConnectionProbeService connections,
-                                   DeliveryService delivery, SegmentCache cache, ObjectMapper json, RuntimeEventService events, RecoveryService recoveries) {
+                                   DeliveryService delivery, SegmentCache cache, ObjectMapper json, RuntimeEventService events, RecoveryService recoveries,
+                                   PlatformTransactionManager transactionManager) {
         this.tasks=tasks; this.subscriptions=subscriptions; this.configs=configs; this.captureGroups=captureGroups;
         this.connections=connections; this.delivery=delivery; this.cache=cache; this.json=json; this.events=events;
         this.recoveries=recoveries;
+        this.transaction=new TransactionTemplate(transactionManager);
     }
 
     @PostConstruct
@@ -115,7 +120,15 @@ public class TaskSubscriptionService {
         publishStatus(subscriptionId);
     }
 
-    @Transactional
+    /**
+     * 更新目标订阅的投递映射。
+     *
+     * <p>不能把整个方法放进一个事务：第一步要「让投递停下并等当前批次排空」，最长等 120 秒，
+     * 而 H2 是全局写锁——事务一开，这条连接会把全站的写操作都堵在后面。
+     *
+     * <p>所以拆成三段：事务外停投递 → 短事务只改库 → 事务外重新初始化。
+     * 顺序不能反：必须先停下旧投递，再用新映射覆盖，否则旧批次会用新配置继续写。
+     */
     public void updateMappings(long taskId, long subscriptionId, Map<String,Object> body) {
         var subscription=get(taskId,subscriptionId);
         var task=tasks.task(taskId);
@@ -140,27 +153,36 @@ public class TaskSubscriptionService {
             validateTargetMapping(source,next);
             validated.put(binding.id(),next);
         }
-        for(var binding:subscription.tables()) {
-            var next=validated.get(binding.id());
-            long mappingId=binding.mappingId();
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override public void afterCompletion(int status) {
-                            if(status!=STATUS_COMMITTED) delivery.resume(mappingId);
-                        }
-                    });
-            delivery.suspendAndAwait(mappingId);
-            delivery.cancel(mappingId);
-            var persisted=new TableMapping(mappingId,next.sourceId(),next.targetId(),next.sourceDatabase(),next.sourceSchema(),next.sourceTable(),
-                    next.targetSchema(),next.targetTable(),next.columns(),next.includeOperation(),next.includeCapturedAt(),next.operationColumn(),
-                    next.capturedAtColumn(),next.capturedAtFormat(),next.operationValues(),true);
-            configs.updateMapping(mappingId,persisted);
-            subscriptions.updateRuntimeMapping(binding.runtimeTaskTableId(),persisted,binding.mapping().reconciliation());
-            subscriptions.restartTable(binding.id());
-            captureGroups.setMappingSubscriptionStatus(mappingId,"INITIALIZING_SNAPSHOT",null);
+
+        List<Long> suspended=new ArrayList<>();
+        try {
+            // 1. 事务外先让投递停下并排空：这一步可能等很久，绝不能占着数据库连接
+            for(var binding:subscription.tables()) {
+                delivery.suspendAndAwait(binding.mappingId());
+                suspended.add(binding.mappingId());
+            }
+            // 2. 短事务只做数据库改动
+            transaction.executeWithoutResult(status -> {
+                for(var binding:subscription.tables()) {
+                    var next=validated.get(binding.id());
+                    long mappingId=binding.mappingId();
+                    delivery.cancel(mappingId);
+                    var persisted=new TableMapping(mappingId,next.sourceId(),next.targetId(),next.sourceDatabase(),next.sourceSchema(),next.sourceTable(),
+                            next.targetSchema(),next.targetTable(),next.columns(),next.includeOperation(),next.includeCapturedAt(),next.operationColumn(),
+                            next.capturedAtColumn(),next.capturedAtFormat(),next.operationValues(),true);
+                    configs.updateMapping(mappingId,persisted);
+                    subscriptions.updateRuntimeMapping(binding.runtimeTaskTableId(),persisted,binding.mapping().reconciliation());
+                    subscriptions.restartTable(binding.id());
+                    captureGroups.setMappingSubscriptionStatus(mappingId,"INITIALIZING_SNAPSHOT",null);
+                }
+                subscriptions.updateSubscriptionState(subscriptionId,"INITIALIZING_SNAPSHOT",null,false);
+                tasks.addLog(taskId,null,"INFO","目标订阅投递映射已更新，正在重新初始化："+subscription.name());
+            });
+        } catch(RuntimeException e) {
+            // 任何一步失败都要把投递放回去，否则这张表就再也不投了
+            for(long mappingId:suspended) delivery.resume(mappingId);
+            throw e;
         }
-        subscriptions.updateSubscriptionState(subscriptionId,"INITIALIZING_SNAPSHOT",null,false);
-        tasks.addLog(taskId,null,"INFO","目标订阅投递映射已更新，正在重新初始化："+subscription.name());
         publishStatus(subscriptionId);
         initialize(subscriptionId);
     }

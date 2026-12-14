@@ -191,7 +191,8 @@ async function close(done) {
   try{await CdcMessageBox.confirm('当前配置尚未保存，确认退出？','放弃修改',{type:'warning'});dirty.value=false;done()}catch{}
 }
 async function confirmLeave(){if(!dirty.value)return true;try{await CdcMessageBox.confirm('当前配置尚未保存，确认退出？','放弃修改');dirty.value=false;return true}catch{return false}}
-defineExpose({confirmLeave})
+// isDirty 给外面的 beforeunload 用：浏览器级离开没法弹异步确认框，只能先问一句「确定离开吗」
+defineExpose({confirmLeave,isDirty:()=>dirty.value})
 function sourceLabel(row){return [row.sourceDatabase,row.sourceSchema,row.sourceTable].filter(Boolean).join('.')}
 function targetLabel(row){return [row.targetSchema,row.targetTable].filter(Boolean).join('.')}
 </script>

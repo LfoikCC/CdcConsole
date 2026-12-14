@@ -144,7 +144,8 @@ public class CheckpointService {
     private String text(Object value){
         try{return value==null?null:value instanceof Clob c?c.getSubString(1,(int)c.length()):String.valueOf(value);}catch(SQLException e){return null;}
     }
-    @Scheduled(fixedDelay=60000)
+    // 巡检要连源库（单次最长 8 秒），放到专用调度器上，别占着主调度池拖慢采集与投递
+    @Scheduled(fixedDelay=60000, scheduler="probeScheduler")
     void sample(){
         for(var task:tasks.samplingTasks()){
             try{

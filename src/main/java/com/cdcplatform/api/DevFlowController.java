@@ -60,6 +60,10 @@ public class DevFlowController {
     public record PreviewInput(Integer limit) {
     }
 
+    /** 预览草稿：直接传当前画布的图，不要求先保存。 */
+    public record PreviewDraftInput(DevGraph graph, String nodeKey, Integer limit) {
+    }
+
     public record FolderInput(String name, Long parentId) {
     }
 
@@ -305,6 +309,20 @@ public class DevFlowController {
                    @RequestBody(required = false) PreviewInput input) {
         int limit = input == null || input.limit() == null ? 100 : input.limit();
         return executor.preview(id, nodeKey, limit);
+    }
+
+    /**
+     * 预览尚未保存的草稿图。
+     *
+     * <p>编辑器点「预览」时前端会先调保存，等于「看一眼数据」就把配置写库了，
+     * 两个人同时编辑还会互相覆盖。这个端点让预览直接用内存里的图，不碰 {@code dev_flow}。
+     */
+    @PostMapping("/flows/preview")
+    Object previewDraft(@RequestBody PreviewDraftInput input) {
+        if (input == null || input.graph() == null) throw new IllegalArgumentException("graph is required");
+        if (input.nodeKey() == null || input.nodeKey().isBlank()) throw new IllegalArgumentException("nodeKey is required");
+        int limit = input.limit() == null ? 100 : input.limit();
+        return executor.preview(input.graph(), input.nodeKey(), limit);
     }
 
     // ------------------------------------------------------------- internals

@@ -232,3 +232,10 @@ tbody tr:last-child > td { border-bottom:none; }
 .table-wrap td>.btn+.btn { margin-left:8px; }
 @media(max-width:800px) { .page-controls { flex-wrap:wrap; }.page-controls>.tabs { min-width:220px; }.mail-test-row input,.mail-form-panel input:not([type=checkbox]),.mail-form-panel select { height:36px; } }
 @media(max-width:440px) { .mail-test-row { flex-wrap:wrap; }.mail-test-row>.form-field { flex-basis:100%;max-width:none; }.mail-test-row>.btn { width:100%; } }
+
+/* 后端不可达时的整页兜底：不渲染空外壳，给一个能重试的明确提示 */
+.service-down { display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; background:var(--background); }
+.service-down-card { max-width:380px; text-align:center; display:flex; flex-direction:column; gap:10px; }
+.service-down-card h1 { margin:0; font-size:18px; font-weight:600; color:var(--foreground); }
+.service-down-card p { margin:0; font-size:13px; line-height:1.6; color:var(--muted-fg); }
+.service-down-card .console-btn { align-self:center; margin-top:4px; }

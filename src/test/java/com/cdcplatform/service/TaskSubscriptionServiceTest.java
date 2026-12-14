@@ -24,7 +24,7 @@ class TaskSubscriptionServiceTest {
         var binding=new TaskTargetSubscriptionTable(4250L,4246L,3346L,4248L,3816L,4247L,"ACTIVE",null,null,null,table);
         var subscription=new TaskTargetSubscription(4246L,3344L,116L,"target","","ACTIVE","ACTIVE",null,0,0,null,null,null,List.of(binding));
         when(subscriptions.subscription(4246L)).thenReturn(subscription);
-        var service=new TaskSubscriptionService(tasks,subscriptions,mock(ConfigRepository.class),groups,mock(ConnectionProbeService.class),delivery,mock(SegmentCache.class),new ObjectMapper(),mock(RuntimeEventService.class),mock(RecoveryService.class));
+        var service=new TaskSubscriptionService(tasks,subscriptions,mock(ConfigRepository.class),groups,mock(ConnectionProbeService.class),delivery,mock(SegmentCache.class),new ObjectMapper(),mock(RuntimeEventService.class),mock(RecoveryService.class),mock(org.springframework.transaction.PlatformTransactionManager.class));
         service.action(3344L,4246L,"cancel");
         var order=inOrder(delivery,subscriptions,groups);
         order.verify(delivery).suspendAndAwait(4247L);
@@ -76,7 +76,8 @@ class TaskSubscriptionServiceTest {
                 .thenReturn(new DeliveryService.DeliveryOutcome("snapshot", true, null));
         var recovery=mock(RecoveryService.class);
         var service = new TaskSubscriptionService(tasks, subscriptions, configs, groups, connections,
-                delivery, mock(SegmentCache.class), new ObjectMapper(), mock(RuntimeEventService.class), recovery);
+                delivery, mock(SegmentCache.class), new ObjectMapper(), mock(RuntimeEventService.class), recovery,
+                mock(org.springframework.transaction.PlatformTransactionManager.class));
 
         service.initialize(4246L);
 

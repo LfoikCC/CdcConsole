@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * 「登录完」会落到两个页面。这里把三个入口钉住：根路径、登录页、无权限兜底。
  */
 vi.mock('./auth', () => ({
+  // 守卫会读 identity.offline 判断「后端不可达」与「未登录」，mock 里要一起给出来
+  identity: { user: null, checked: false, offline: false },
   checkIdentity: vi.fn(async () => ({ id: 1, username: 'admin', role: 'admin' })),
   can: vi.fn(() => true)
 }))

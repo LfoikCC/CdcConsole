@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CirclePlus, Folder, FolderInput,
-  LayoutDashboard, RefreshCw, Search
+  LayoutDashboard, RefreshCw, Search, TriangleAlert
 } from 'lucide-vue-next'
 import { api } from '../../api'
 import { CdcMessage, CdcMessageBox } from '../../components/ui/feedback'
@@ -17,6 +17,8 @@ const dashboards = ref([])
 const folders = ref([])
 const overview = ref({ published: [], viewed: [], drafts: [] })
 const loading = ref(false)
+// 失败要和「没有看板」分开显示，否则网络抖一下用户会以为看板全没了
+const error = ref('')
 const q = ref('')
 /** 概览 = 最近发布 / 最近查看 / 草稿；其余是列表模式（全部 / 已发布 / 草稿） */
 const tab = ref('overview')
@@ -102,6 +104,7 @@ watch(q, value => {
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     const status = tab.value === 'PUBLISHED' || tab.value === 'DRAFT' ? tab.value : ''
     const params = new URLSearchParams({ page: String(page.value), size: String(PAGE_SIZE) })
@@ -136,7 +139,7 @@ async function load() {
       await load()
     }
   } catch (e) {
-    CdcMessage.error(e.message)
+    error.value = e.message || '加载失败'
   } finally {
     loading.value = false
   }
@@ -314,6 +317,12 @@ function stamp(value) {
           </div>
         </div>
       </article>
+    </div>
+
+    <div v-else-if="error" class="empty-state">
+      <TriangleAlert :size="34"/>
+      <p>加载失败：{{ error }}</p>
+      <button class="console-btn" @click="load">重试</button>
     </div>
 
     <div v-else class="empty-state">

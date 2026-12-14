@@ -127,15 +127,29 @@ function onAgentDashboardChange(event) {
   load()
 }
 
+/**
+ * 浏览器级离开（F5 / 关标签）不触发路由守卫。
+ *
+ * <p>编辑页整体是自动保存的，所以不必因为 dirty 就拦；真正会丢的是「卡片改了一半还没点完成」，
+ * 这种才提示一下。
+ */
+function guardUnload(event) {
+  if (!(editingKey.value && cardChanged())) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
 onMounted(() => {
   load()
   window.addEventListener('cdc-bi-dashboard-change', onAgentDashboardChange)
+  window.addEventListener('beforeunload', guardUnload)
 })
 onBeforeUnmount(() => {
   clearTimeout(titleTimer)
   clearTimeout(autoSaveTimer)
   clearDashboardContext()
   window.removeEventListener('cdc-bi-dashboard-change', onAgentDashboardChange)
+  window.removeEventListener('beforeunload', guardUnload)
 })
 
 /**

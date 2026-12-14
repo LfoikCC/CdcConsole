@@ -69,6 +69,16 @@
                 <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version>
                 <configuration><release>21</release><parameters>true</parameters></configuration>
             </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <!-- 单元测试用的固定密钥（base64 的 32 字节），只影响内存库，不涉及真实凭证。
+                             生产环境通过环境变量 CDC_SECRET_KEY 提供，不会用这个值。 -->
+                        <CDC_SECRET_KEY>dGVzdC1rZXktZm9yLXVuaXQtdGVzdHMtMzJieXRlcyE=</CDC_SECRET_KEY>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
 </project>

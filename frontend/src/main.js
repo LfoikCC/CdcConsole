@@ -23,6 +23,12 @@ async function start() {
   installUi(app)
   app.component('DatabaseBrand',DatabaseBrand)
   app.directive('permit', permit)
+  // 组件渲染/生命周期里没被捕获的异常：兜住并提示，不要整页白掉
+  app.config.errorHandler = (error, instance, info) => {
+    console.error('[app]', info, error)
+    const message = error?.message || '页面渲染出错'
+    window.dispatchEvent(new CustomEvent('cdc-fatal-error', { detail: { message } }))
+  }
   app.mount('#app')
 }
 

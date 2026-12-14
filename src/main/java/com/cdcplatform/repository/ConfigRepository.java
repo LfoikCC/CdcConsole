@@ -101,18 +101,33 @@ public class ConfigRepository {
     }
 
     public List<TableMapping> mappings() {
-        return jdbc.sql("SELECT * FROM table_mapping ORDER BY id").query((rs, n) -> new TableMapping(
+        return jdbc.sql("SELECT * FROM table_mapping ORDER BY id")
+                .query((rs, n) -> readMapping(rs)).list();
+    }
+
+    /**
+     * 按 id 取单条映射。
+     *
+     * <p>不能像以前那样「加载全部再内存过滤」：这个方法是 CDC 事件投递的热路径，
+     * 每条事件都会调一次，全表加载 + 每行三次 JSON 反序列化会直接压住吞吐。
+     */
+    public TableMapping mapping(long id) {
+        return jdbc.sql("SELECT * FROM table_mapping WHERE id = :id")
+                .param("id", id)
+                .query((rs, n) -> readMapping(rs))
+                .optional()
+                .orElseThrow(() -> notFound("mapping", id));
+    }
+
+    private TableMapping readMapping(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new TableMapping(
                 rs.getLong("id"), rs.getLong("source_id"), rs.getLong("target_id"),
                 rs.getString("source_database"), rs.getString("source_schema"), rs.getString("source_table"), rs.getString("target_schema"),
                 rs.getString("target_table"), readStringMap(rs.getString("columns_json")),
                 rs.getBoolean("include_operation"), rs.getBoolean("include_captured_at"),
                 rs.getString("operation_column"), rs.getString("captured_at_column"), rs.getString("captured_at_format"),
                 readStringMap(rs.getString("operation_values_json")),
-                rs.getBoolean("enabled"))).list();
-    }
-
-    public TableMapping mapping(long id) {
-        return mappings().stream().filter(m -> m.id() == id).findFirst().orElseThrow(() -> notFound("mapping", id));
+                rs.getBoolean("enabled"));
     }
 
     public long addMapping(TableMapping m) {

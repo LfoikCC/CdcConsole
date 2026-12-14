@@ -1,6 +1,7 @@
 package com.cdcplatform.repository;
 
 import com.cdcplatform.config.AgentProperties;
+import com.cdcplatform.config.SecretCipher;
 import com.cdcplatform.model.agent.AgentModels.AgentModel;
 import com.cdcplatform.model.agent.AgentModels.Attachment;
 import com.cdcplatform.model.agent.AgentModels.Config;
@@ -280,7 +281,7 @@ public class AgentRepository {
 
     public Config config() {
         var row = jdbc.sql("SELECT * FROM agent_config WHERE id = 1").query((rs, n) -> new Config(
-                rs.getBoolean("enabled"), rs.getString("base_url"), rs.getString("api_key"),
+                rs.getBoolean("enabled"), rs.getString("base_url"), SecretCipher.decrypt(rs.getString("api_key")),
                 rs.getString("model"), rs.getInt("max_tokens"), rs.getInt("timeout_seconds"))).optional();
         Config global = row.orElseGet(() -> new Config(properties.isEnabled(), properties.getBaseUrl(),
                 properties.getApiKey(), properties.getModel(), properties.getMaxTokens(),
@@ -297,7 +298,7 @@ public class AgentRepository {
 
     private static AgentModel readModel(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new AgentModel(rs.getLong("id"), rs.getString("name"), rs.getString("type"),
-                rs.getString("base_url"), rs.getString("api_key"), rs.getString("model"),
+                rs.getString("base_url"), SecretCipher.decrypt(rs.getString("api_key")), rs.getString("model"),
                 rs.getString("command"), rs.getBoolean("enabled"), rs.getInt("sort_order"),
                 rs.getString("context_window"));
     }
@@ -323,7 +324,7 @@ public class AgentRepository {
                 INSERT INTO agent_model (id, name, type, base_url, api_key, model, command, enabled, sort_order, context_window)
                 VALUES (:id, :name, :type, :base, :key, :model, :command, :enabled, :sort, :ctx)
                 """).param("id", item.id()).param("name", item.name()).param("type", item.type())
-                .param("base", item.baseUrl()).param("key", item.apiKey() == null ? "" : item.apiKey())
+                .param("base", item.baseUrl()).param("key", SecretCipher.encrypt(item.apiKey() == null ? "" : item.apiKey()))
                 .param("model", item.model()).param("command", item.command())
                 .param("enabled", item.enabled()).param("sort", item.sortOrder())
                 .param("ctx", item.contextWindow() == null ? "" : item.contextWindow()).update();
@@ -335,7 +336,7 @@ public class AgentRepository {
                        model = :model, command = :command, sort_order = :sort, context_window = :ctx
                 WHERE id = :id
                 """).param("id", item.id()).param("name", item.name()).param("type", item.type())
-                .param("base", item.baseUrl()).param("key", item.apiKey() == null ? "" : item.apiKey())
+                .param("base", item.baseUrl()).param("key", SecretCipher.encrypt(item.apiKey() == null ? "" : item.apiKey()))
                 .param("model", item.model()).param("command", item.command())
                 .param("sort", item.sortOrder())
                 .param("ctx", item.contextWindow() == null ? "" : item.contextWindow()).update();
@@ -355,7 +356,7 @@ public class AgentRepository {
                 MERGE INTO agent_config (id, enabled, base_url, api_key, model, max_tokens, timeout_seconds, updated_at)
                 KEY (id) VALUES (1, :enabled, :base, :key, :model, :tokens, :timeout, CURRENT_TIMESTAMP)
                 """).param("enabled", config.enabled()).param("base", config.baseUrl())
-                .param("key", config.apiKey() == null ? "" : config.apiKey())
+                .param("key", SecretCipher.encrypt(config.apiKey() == null ? "" : config.apiKey()))
                 .param("model", config.model()).param("tokens", config.maxTokens())
                 .param("timeout", config.timeoutSeconds()).update();
     }

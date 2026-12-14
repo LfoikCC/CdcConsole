@@ -17,6 +17,13 @@ spring:
     baseline-version: 1
   jackson:
     default-property-inclusion: non_null
+  task:
+    scheduling:
+      # 默认池大小是 1：22 个 @Scheduled（含 100ms 采集轮询、250ms 投递）会串行执行，
+      # 任何一个慢 tick 都能把采集和投递一起卡住。这里放大到 16，让不同任务真正并行。
+      pool:
+        size: ${CDC_SCHEDULING_POOL_SIZE:16}
+      thread-name-prefix: cdc-sched-
   servlet:
     multipart:
       max-file-size: 20MB

@@ -32,13 +32,29 @@ public class TaskRepository {
     }
 
     public List<SyncTask> tasks() {
+        // 先一次性取回所有任务下的表再装配：逐个任务查一次会变成 1+N 条 SQL，
+        // 而这两个方法都在每秒级的 tick 里被调用。
+        Map<Long, List<SyncTaskTable>> preloaded = tablesGrouped();
         return jdbc.sql("SELECT * FROM sync_task ORDER BY updated_at DESC,id DESC")
-                .query((rs, row) -> readTask(rs.getLong("id"), rs)).list();
+                .query((rs, row) -> readTask(rs.getLong("id"), rs, preloaded)).list();
     }
 
     public List<SyncTask> samplingTasks() {
+        Map<Long, List<SyncTaskTable>> preloaded = tablesGrouped();
         return jdbc.sql("SELECT * FROM sync_task WHERE status IN ('STARTING','SNAPSHOTTING','RUNNING','DEGRADED') ORDER BY id")
-                .query((rs, row) -> readTask(rs.getLong("id"), rs)).list();
+                .query((rs, row) -> readTask(rs.getLong("id"), rs, preloaded)).list();
+    }
+
+    /** 一次取回全部任务表并按 task_id 分组，替代 readTask 内部的逐任务查询。 */
+    private Map<Long, List<SyncTaskTable>> tablesGrouped() {
+        List<Map.Entry<Long, SyncTaskTable>> rows = jdbc.sql(
+                        "SELECT * FROM sync_task_table WHERE subscription_id IS NULL ORDER BY id")
+                .query((rs, row) -> Map.entry(rs.getLong("task_id"), readTable(rs, row))).list();
+        Map<Long, List<SyncTaskTable>> grouped = new HashMap<>();
+        for (Map.Entry<Long, SyncTaskTable> entry : rows) {
+            grouped.computeIfAbsent(entry.getKey(), key -> new ArrayList<>()).add(entry.getValue());
+        }
+        return grouped;
     }
 
     public SyncTask task(long id) {
@@ -444,12 +460,23 @@ public class TaskRepository {
     }
 
     private SyncTask readTask(long id, java.sql.ResultSet rs) throws java.sql.SQLException {
+        return readTask(id, rs, null);
+    }
+
+    /**
+     * @param preloaded 批量查询时预先分好组的表清单；单条查询传 null，回退到按 id 查询。
+     */
+    private SyncTask readTask(long id, java.sql.ResultSet rs, Map<Long, List<SyncTaskTable>> preloaded)
+            throws java.sql.SQLException {
+        List<SyncTaskTable> tables = preloaded == null
+                ? tables(id)
+                : preloaded.getOrDefault(id, List.of());
         return new SyncTask(id, rs.getString("name"), rs.getString("description"), rs.getLong("source_id"), rs.getLong("target_id"),
                 SyncMode.valueOf(rs.getString("sync_mode")), DdlPolicy.valueOf(rs.getString("ddl_policy")), rs.getString("time_zone"),
                 TaskStatus.valueOf(rs.getString("status")), rs.getInt("version"), rs.getInt("alert_lag_seconds"),
                 rs.getString("reconciliation_cron"), rs.getInt("reconciliation_delay_minutes"),
                 rs.getInt("reconciliation_window_minutes"), rs.getBoolean("reconcile_after_snapshot"),
-                rs.getObject("poll_interval_ms", Integer.class), tables(id),
+                rs.getObject("poll_interval_ms", Integer.class), tables,
                 rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class));
     }

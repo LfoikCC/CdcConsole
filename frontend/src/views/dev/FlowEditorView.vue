@@ -235,10 +235,10 @@ async function loadUpstreamColumns(node) {
   const upstreams = upstreamNodesOf(graph.value, node.id)
   if (!upstreams.length) return
   try {
-    const id = await ensureSaved()
-    const results = await Promise.all(upstreams.map(upstream => api(`/flows/${id}/nodes/${upstream.id}/preview`, {
+    // 直接用内存里的图取列，不先保存：只是点开抽屉看一眼配置，不该写库
+    const results = await Promise.all(upstreams.map(upstream => api('/flows/preview', {
       method: 'POST',
-      body: JSON.stringify({ limit: 1 })
+      body: JSON.stringify({ graph: graph.value, nodeKey: upstream.id, limit: 1 })
     })))
     upstreamColumns.value = (results[0]?.columns || []).map(label => ({ label }))
     secondUpstreamColumns.value = (results[1]?.columns || []).map(label => ({ label }))
@@ -306,10 +306,10 @@ async function runPreview() {
   busy.value = true
   preview.value = null
   try {
-    const id = await ensureSaved()
-    preview.value = await api(`/flows/${id}/nodes/${node.id}/preview`, {
+    // 传当前画布的图，不先保存：预览是只读操作，不该顺手把草稿落库
+    preview.value = await api('/flows/preview', {
       method: 'POST',
-      body: JSON.stringify({ limit: 100 })
+      body: JSON.stringify({ graph: graph.value, nodeKey: node.id, limit: 100 })
     })
     // 拿到数据就展开底部面板，省一次点击
     previewOpen.value = true
@@ -405,13 +405,25 @@ function syncAgentContext() {
 // 用户改名字后浮窗顶部要跟着变，否则显示的还是上次保存的名称
 watch([flowId, name], syncAgentContext)
 
+/**
+ * F5 / 关标签页不会触发路由守卫，没有这一步，画布调了半小时一刷新就全没了。
+ * 路由内的离开由下面的 onBeforeRouteLeave 处理，这里只兜浏览器级操作。
+ */
+function guardUnload(event) {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
 onMounted(() => {
   load()
   syncAgentContext()
   window.addEventListener('cdc-flow-change', onAgentFlowChange)
+  window.addEventListener('beforeunload', guardUnload)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('cdc-flow-change', onAgentFlowChange)
+  window.removeEventListener('beforeunload', guardUnload)
   clearDashboardContext()
 })
 </script>

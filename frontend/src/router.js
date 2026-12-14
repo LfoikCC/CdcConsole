@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { checkIdentity, can } from './auth'
+import { identity, checkIdentity, can } from './auth'
 import LoginView from './views/LoginView.vue'
 import AuditView from './views/AuditView.vue'
 import TasksView from './views/TasksView.vue'
@@ -51,11 +51,22 @@ const router = createRouter({
     // 智能体：当前会话走 ?c= 传，不用 /agent/chat/:id，
     // 否则 App.vue 的 <RouterView :key="route.path"> 会在切换会话时整页重挂、把流打断
     { path: '/agent', redirect: '/agent/chat' },
-    { path: '/agent/chat', component: () => import('./views/agent/AgentChatView.vue'), meta: { title: 'AI 对话' } }
+    { path: '/agent/chat', component: () => import('./views/agent/AgentChatView.vue'), meta: { title: 'AI 对话' } },
+    // 兜底：分享错链接或手输错地址时，至少给一个「页面不存在」而不是空白
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('./views/NotFoundView.vue'), meta: { title: '页面不存在' } }
   ]
+})
+// 懒加载 chunk 拉取失败（发版后旧页面还在跑）会表现为导航静默失败，这里兜住并提示刷新
+router.onError((error, to) => {
+  if (error?.message?.includes('Failed to fetch dynamically imported module') ||
+      error?.message?.includes('Importing a module script failed')) {
+    window.dispatchEvent(new CustomEvent('cdc-chunk-load-error', { detail: { path: to?.fullPath } }))
+  }
 })
 router.beforeEach(async to => {
   const user = await checkIdentity()
+  // 后端不可达时不要踢到登录页：那会让人以为账号有问题，也看不到任何错误原因
+  if (identity.offline) return true
   if (!user && to.path !== '/login') return { path:'/login', query:{redirect:to.fullPath} }
   if (user && to.path === '/login') return '/bi/dashboards'
   // 用 meta 判断，而不是 endsWith('/edit')：后者会把 /dev/flows/5/edit 误判成同步任务的编辑页
