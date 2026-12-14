@@ -155,7 +155,8 @@
 }
 
 .flow-zoom {
-  position: absolute; right: 12px; bottom: 12px; display: flex; gap: 2px;
+  /* 放右上角：右下角是智能体浮窗按钮的位置，放那儿会被盖住点不到 */
+  position: absolute; right: 12px; top: 12px; display: flex; gap: 2px;
   background: var(--card); border: 1px solid var(--border);
   border-radius: var(--radius-card); padding: 4px; box-shadow: var(--shadow-popover);
 }
